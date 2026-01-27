@@ -1,0 +1,39 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Environments
+.env
+.venv
+env/
+venv/
+ENV/
+env.bak/
+venv.bak/
+
+# Project
+dist/
+build/
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+.ipynb_checkpoints
+
+# Database
+migrations/versions/*.pyc
+
+# IDEs
+.vscode/
+.idea/
+.DS_Store
+
+# Data / Large files
+data/
+outputs/
+models/
+*.pt
+*.h5
+*.onnx
+*.joblib

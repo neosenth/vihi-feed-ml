@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+*$py.class
+.env
+.venv
+dist/
+build/
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+migrations/versions/*.pyc
+.ipynb_checkpoints
+data/
+outputs/
+models/

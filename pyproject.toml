@@ -1,0 +1,40 @@
+[project]
+name = "vihi-feed-ml"
+version = "0.1.0"
+description = "VIHI Feed ML Service"
+authors = [
+    {name = "VIHI Team", email = "team@neosenth.com"}
+]
+requires-python = ">=3.12,<4.0"
+dependencies = [
+    "protobuf>=5.26.0",
+    "vihi-api @ git+https://git.xsenth.com/neosenth/vihi-gen-python.git@v0.0.45",
+    "grpcio>=1.60.0",
+    "grpcio-tools>=1.60.0",
+    "psycopg2-binary>=2.9.9",
+    "sqlalchemy>=2.0.46",
+    "pgvector>=0.4.2",
+    "asyncpg>=0.29.0",
+    "numpy>=2.4.1",
+    "scipy>=1.17.0",
+    "scikit-learn>=1.8.0",
+    "redis>=7.1.0",
+    "pydantic>=2.12.5",
+    "pydantic-settings>=2.12.0",
+    "prometheus-client>=0.19.0",
+    "aiokafka>=0.13.0",
+    "uvicorn>=0.40.0",
+    "greenlet>=3.3.1",
+    "alembic>=1.13.1",
+]
+
+[tool.poetry]
+package-mode = false
+
+[tool.poetry.group.dev.dependencies]
+pytest = ">=7.4.0"
+pytest-asyncio = ">=0.23.0"
+
+[build-system]
+requires = ["poetry-core>=2.0.0"]
+build-backend = "poetry.core.masonry.api"
