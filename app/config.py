@@ -33,9 +33,9 @@ class Settings(BaseSettings):
     redis_db: int = 1
     redis_key_prefix: str = "feed-ml-service"
     
-    # Kafka
-    kafka_brokers: str = "localhost:9092" # comma-separated
-    kafka_consumer_group: str = "feed-ml-service"
+    # NATS
+    nats_servers: str = "nats://localhost:4222" # comma-separated
+    nats_durable: str = "feed-ml-service"
     
     # Recommendation settings
     candidate_pool_size: int = 500  # Initial pool of candidates
@@ -61,8 +61,8 @@ class Settings(BaseSettings):
         return f"postgresql://{self.db_user}:{self.db_password}@{self.db_host}:{self.db_port}/{self.db_name}"
     
     @property
-    def kafka_broker_list(self) -> List[str]:
-        return [b.strip() for b in self.kafka_brokers.split(",") if b.strip()]
+    def nats_server_list(self) -> List[str]:
+        return [s.strip() for s in self.nats_servers.split(",") if s.strip()]
     
     class Config:
         env_file = ".env"

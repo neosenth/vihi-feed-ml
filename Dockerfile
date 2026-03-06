@@ -1,5 +1,5 @@
 # Build stage
-FROM python:3.12-slim AS builder
+FROM cr.xsenth.com/library/python:3.12-slim AS builder
 
 # Install build dependencies
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -27,7 +27,7 @@ RUN poetry config virtualenvs.create false
 RUN poetry install --no-root --only main
 
 # Final stage
-FROM python:3.12-slim
+FROM cr.xsenth.com/library/python:3.12-slim
 
 # Install runtime dependencies (like libpq for psycopg2)
 RUN apt-get update && apt-get install -y --no-install-recommends \
