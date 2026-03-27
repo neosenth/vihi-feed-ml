@@ -33,29 +33,27 @@ class FeedMLHandler(FeedMLService):
         request: feed_ml_pb2.GetRecommendationsRequest, 
         ctx: RequestContext
     ) -> feed_ml_pb2.GetRecommendationsResponse:
-        """Get personalized video recommendations."""
+        """Get personalized content recommendations."""
         logger.info(f"Received recommendation request for user {request.user_id}")
         
         try:
             rec_request = RecommendationRequest(
                 user_id=request.user_id,
-                user_lat=request.location.latitude if request.location.latitude != 0 else None,
-                user_lng=request.location.longitude if request.location.longitude != 0 else None,
-                count=request.count or 50,
-                exclude_video_ids=list(request.exclude_video_ids),
-                feed_type=request.feed_type
+                count=request.limit or 50,
+                exclude_content_ids=list(request.exclude_content_ids),
+                feed_type=request.feed_type,
             )
             
-            scored_videos = await self.recommender.get_recommendations(rec_request)
+            scored_contents = await self.recommender.get_recommendations(rec_request)
             
             response = feed_ml_pb2.GetRecommendationsResponse()
-            for v in scored_videos:
-                scored_v = response.videos.add()
-                scored_v.video_id = v.video_id
-                scored_v.score = v.score
+            for item in scored_contents:
+                scored_item = response.contents.add()
+                scored_item.content_id = item.content_id
+                scored_item.score = item.score
                 # Fill score breakdown
-                for k, val in v.score_breakdown.items():
-                    scored_v.score_breakdown[k] = val
+                for k, val in item.score_breakdown.items():
+                    scored_item.score_breakdown[k] = val
                     
             return response
             
@@ -87,4 +85,3 @@ if __name__ == "__main__":
         host=settings.service_host,
         port=settings.service_port,
     )
-

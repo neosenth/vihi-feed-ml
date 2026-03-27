@@ -5,11 +5,11 @@ from sqlalchemy.dialects.postgresql import UUID
 from pgvector.sqlalchemy import Vector
 from app.database import Base
 
-class VideoMetadata(Base):
-    """Metadata and engagement scores for videos."""
-    __tablename__ = "video_scores"
+class ContentMetadata(Base):
+    """Metadata and engagement scores for feed content."""
+    __tablename__ = "content_scores"
 
-    video_id = Column(UUID(as_uuid=True), primary_key=True)
+    content_id = Column(UUID(as_uuid=True), primary_key=True)
     creator_id = Column(UUID(as_uuid=True), nullable=True)
     
     # Engagement metrics

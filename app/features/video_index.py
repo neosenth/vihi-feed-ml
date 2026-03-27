@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from pgvector.sqlalchemy import Vector
 
 from app.config import Settings
-from app.models import VideoMetadata
+from app.models import ContentMetadata
 from app.database import AsyncSessionLocal
 
 logger = logging.getLogger(__name__)
@@ -41,13 +41,13 @@ class VideoIndex:
             # In Go they used: ST_SetSRID(ST_MakePoint($lon, $lat), 4326)::GEOGRAPHY
             
             # Using raw SQL for PostGIS distance query as it's cleaner than building ST_DWithin in SQLAlchemy core
-            query = select(VideoMetadata.video_id).where(
+            query = select(ContentMetadata.content_id).where(
                 func.ST_DWithin(
-                    func.ST_SetSRID(func.ST_MakePoint(VideoMetadata.longitude, VideoMetadata.latitude), 4326).cast(func.GEOGRAPHY),
+                    func.ST_SetSRID(func.ST_MakePoint(ContentMetadata.longitude, ContentMetadata.latitude), 4326).cast(func.GEOGRAPHY),
                     func.ST_SetSRID(func.ST_MakePoint(lng, lat), 4326).cast(func.GEOGRAPHY),
                     radius_km * 1000
                 )
-            ).order_by(VideoMetadata.quality_score.desc()).limit(limit)
+            ).order_by(ContentMetadata.quality_score.desc()).limit(limit)
             
             result = await session.execute(query)
             return [str(row[0]) for row in result.all()]
@@ -56,7 +56,7 @@ class VideoIndex:
         self,
         embedding: List[float],
         limit: int = 100,
-        exclude_video_ids: Optional[List[str]] = None
+        exclude_content_ids: Optional[List[str]] = None
     ) -> List[tuple]:
         """
         Get videos similar to an embedding using cosine similarity in pgvector.
@@ -65,14 +65,14 @@ class VideoIndex:
         async with AsyncSessionLocal() as session:
             # Cosine distance: <=>
             # Similarity = 1 - distance
-            distance = VideoMetadata.embedding.cosine_distance(embedding)
+            distance = ContentMetadata.embedding.cosine_distance(embedding)
             
-            query = select(VideoMetadata.video_id, (1 - distance).label("similarity")).where(
-                VideoMetadata.embedding.is_not(None)
+            query = select(ContentMetadata.content_id, (1 - distance).label("similarity")).where(
+                ContentMetadata.embedding.is_not(None)
             )
             
-            if exclude_video_ids:
-                query = query.where(VideoMetadata.video_id.notin_(exclude_video_ids))
+            if exclude_content_ids:
+                query = query.where(ContentMetadata.content_id.notin_(exclude_content_ids))
                 
             query = query.order_by(distance).limit(limit)
             
@@ -82,8 +82,8 @@ class VideoIndex:
     async def get_top_videos(self, limit: int = 100) -> List[str]:
         """Get top videos by quality score."""
         async with AsyncSessionLocal() as session:
-            query = select(VideoMetadata.video_id).order_by(
-                VideoMetadata.quality_score.desc()
+            query = select(ContentMetadata.content_id).order_by(
+                ContentMetadata.quality_score.desc()
             ).limit(limit)
             
             result = await session.execute(query)
@@ -98,13 +98,13 @@ class VideoIndex:
             return {}
             
         async with AsyncSessionLocal() as session:
-            query = select(VideoMetadata).where(VideoMetadata.video_id.in_(video_ids))
+            query = select(ContentMetadata).where(ContentMetadata.content_id.in_(video_ids))
             result = await session.execute(query)
             
             metadata = {}
             for row in result.scalars():
-                metadata[str(row.video_id)] = {
-                    "video_id": str(row.video_id),
+                metadata[str(row.content_id)] = {
+                    "content_id": str(row.content_id),
                     "creator_id": str(row.creator_id) if row.creator_id else None,
                     "latitude": row.latitude,
                     "longitude": row.longitude,
@@ -126,12 +126,12 @@ class VideoIndex:
         async with AsyncSessionLocal() as session:
             async with session.begin():
                 # Check if exists
-                query = select(VideoMetadata).where(VideoMetadata.video_id == video_id)
+                query = select(ContentMetadata).where(ContentMetadata.content_id == video_id)
                 result = await session.execute(query)
                 video = result.scalar_one_or_none()
                 
                 if not video:
-                    video = VideoMetadata(video_id=video_id)
+                    video = ContentMetadata(content_id=video_id)
                     session.add(video)
                 
                 # Update fields
@@ -176,4 +176,3 @@ class VideoIndex:
         
         # Combined score
         return engagement * 0.7 + volume * 0.3
-

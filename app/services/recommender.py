@@ -16,9 +16,9 @@ logger = logging.getLogger(__name__)
 
 
 @dataclass
-class ScoredVideo:
-    """A video with its recommendation score."""
-    video_id: str
+class ScoredContent:
+    """A content item with its recommendation score."""
+    content_id: str
     score: float
     score_breakdown: Dict[str, float] = field(default_factory=dict)
 
@@ -30,7 +30,7 @@ class RecommendationRequest:
     user_lat: Optional[float] = None
     user_lng: Optional[float] = None
     count: int = 50
-    exclude_video_ids: List[str] = field(default_factory=list)
+    exclude_content_ids: List[str] = field(default_factory=list)
     feed_type: str = "fyp"
 
 
@@ -56,7 +56,7 @@ class RecommendationService:
     async def get_recommendations(
         self,
         request: RecommendationRequest
-    ) -> List[ScoredVideo]:
+    ) -> List[ScoredContent]:
         """
         Get personalized video recommendations.
         
@@ -64,7 +64,7 @@ class RecommendationService:
             request: Recommendation request parameters
         
         Returns:
-            List of scored videos, sorted by score descending
+            List of scored content items, sorted by score descending
         """
         logger.info(f"Getting recommendations for user {request.user_id}")
         
@@ -98,7 +98,7 @@ class RecommendationService:
     ) -> List[str]:
         """Get candidate video IDs from multiple sources."""
         candidates = set()
-        exclude_set = set(request.exclude_video_ids)
+        exclude_set = set(request.exclude_content_ids)
         
         # Source 1: Nearby videos
         if request.user_lat and request.user_lng:
@@ -117,7 +117,7 @@ class RecommendationService:
             similar = await self.video_index.get_similar_videos(
                 embedding=user_profile["embedding"],
                 limit=200,
-                exclude_video_ids=list(exclude_set)
+                exclude_content_ids=list(exclude_set)
             )
             for v, score in similar:
                 candidates.add(v)
@@ -135,9 +135,9 @@ class RecommendationService:
         candidates: List[str],
         request: RecommendationRequest,
         user_profile: Optional[Dict]
-    ) -> List[ScoredVideo]:
+    ) -> List[ScoredContent]:
         """Score all candidate videos."""
-        scored_videos = []
+        scored_contents = []
         
         # Get video metadata in batch
         video_metadata = await self.video_index.get_video_metadata(candidates)
@@ -179,8 +179,8 @@ class RecommendationService:
                 creator_affinity * self.settings.creator_affinity_weight
             )
             
-            scored_videos.append(ScoredVideo(
-                video_id=video_id,
+            scored_contents.append(ScoredContent(
+                content_id=video_id,
                 score=total_score,
                 score_breakdown={
                     "location": location_score,
@@ -192,7 +192,7 @@ class RecommendationService:
                 }
             ))
         
-        return scored_videos
+        return scored_contents
     
     def _engagement_score(self, metadata: Dict) -> float:
         """Calculate engagement score from video metrics."""
@@ -240,4 +240,3 @@ class RecommendationService:
         # Check creator affinities in user profile
         creator_affinities = user_profile.get("creator_affinities", {})
         return creator_affinities.get(creator_id, 0.0)
-
