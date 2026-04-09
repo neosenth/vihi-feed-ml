@@ -17,7 +17,7 @@ class FakeRepository:
             user_id="user-1",
             creator_affinities={"creator-1": 8.0},
             hashtag_affinities={"#tools": 5.0},
-            gig_type_affinities={"on_site": 6.0},
+            gig_type_affinities={"onsite": 6.0},
         )
         self.profile.embedding = [1.0] + [0.0] * 383
 
@@ -31,7 +31,7 @@ class FakeRepository:
             is_rankable=True,
             quality_score=0.7,
             conversion_score=0.5,
-            gig_type="on_site",
+            gig_type="onsite",
             gig_urgency="urgent",
             published_at=datetime(2026, 4, 8, 10, 0, tzinfo=UTC),
         )

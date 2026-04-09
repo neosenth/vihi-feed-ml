@@ -282,12 +282,12 @@ class RecommendationService:
 
     def _urgency_score(self, item: MLItemFeature) -> float:
         urgency = (item.gig_urgency or "").strip().lower()
-        if urgency in {"urgent", "high", "immediate"}:
+        if urgency == "urgent":
             return 1.0
-        if urgency in {"medium", "soon"}:
+        if urgency == "high_priority":
             return 0.6
-        if urgency in {"low", "normal"}:
-            return 0.3
+        if urgency == "regular":
+            return 0.0
         return 0.0
 
     def _creator_affinity_score(self, profile: MLUserProfile, item: MLItemFeature) -> float:
