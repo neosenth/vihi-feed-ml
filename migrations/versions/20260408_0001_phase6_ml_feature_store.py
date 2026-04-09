@@ -105,13 +105,25 @@ def upgrade() -> None:
     op.execute(
         """
         CREATE INDEX IF NOT EXISTS idx_ml_user_item_events_user_occurred
-            ON ml_user_item_events(user_id, occurred_at DESC);
+            ON ml_user_item_events(user_id, occurred_at DESC)
+        """
+    )
+    op.execute(
+        """
         CREATE INDEX IF NOT EXISTS idx_ml_user_item_events_content_occurred
-            ON ml_user_item_events(content_id, occurred_at DESC);
+            ON ml_user_item_events(content_id, occurred_at DESC)
+        """
+    )
+    op.execute(
+        """
         CREATE INDEX IF NOT EXISTS idx_ml_user_item_events_gig_occurred
-            ON ml_user_item_events(gig_id, occurred_at DESC);
+            ON ml_user_item_events(gig_id, occurred_at DESC)
+        """
+    )
+    op.execute(
+        """
         CREATE INDEX IF NOT EXISTS idx_ml_user_item_events_action_occurred
-            ON ml_user_item_events(action_label, occurred_at DESC);
+            ON ml_user_item_events(action_label, occurred_at DESC)
         """
     )
 
@@ -170,11 +182,19 @@ def upgrade() -> None:
     op.execute(
         """
         CREATE INDEX IF NOT EXISTS idx_ml_item_features_rankable_updated
-            ON ml_item_features(is_rankable, updated_at DESC);
+            ON ml_item_features(is_rankable, updated_at DESC)
+        """
+    )
+    op.execute(
+        """
         CREATE INDEX IF NOT EXISTS idx_ml_item_features_creator
-            ON ml_item_features(creator_id, updated_at DESC);
+            ON ml_item_features(creator_id, updated_at DESC)
+        """
+    )
+    op.execute(
+        """
         CREATE INDEX IF NOT EXISTS idx_ml_item_features_hashtags
-            ON ml_item_features USING GIN (hashtags);
+            ON ml_item_features USING GIN (hashtags)
         """
     )
     op.execute(
