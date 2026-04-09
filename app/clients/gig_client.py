@@ -7,6 +7,7 @@ from typing import Dict, Iterable
 from gig.v1 import gig_pb2
 from gig.v1.gig_connect import InternalGigServiceClient
 
+from app.clients._internal import internal_service_headers
 from app.config import Settings
 from app.domain import GigMappingSnapshot
 
@@ -15,6 +16,7 @@ class GigClient:
     """Thin async client for gig enrichment."""
 
     def __init__(self, settings: Settings):
+        self._headers = internal_service_headers(settings)
         self.client = InternalGigServiceClient(
             settings.gig_service_url,
             grpc=True,
@@ -26,7 +28,8 @@ class GigClient:
         if not ids:
             return {}
         response = await self.client.batch_get_gigs_by_gig_ids(
-            gig_pb2.BatchGetGigsByGigIdsRequest(gig_ids=ids)
+            gig_pb2.BatchGetGigsByGigIdsRequest(gig_ids=ids),
+            headers=self._headers,
         )
         items: Dict[str, GigMappingSnapshot] = {}
         for gig_id, item in response.gigs.items():
@@ -47,7 +50,8 @@ class GigClient:
         if not ids:
             return {}
         response = await self.client.batch_get_gigs_by_content_ids(
-            gig_pb2.BatchGetGigsByContentIdsRequest(content_ids=ids)
+            gig_pb2.BatchGetGigsByContentIdsRequest(content_ids=ids),
+            headers=self._headers,
         )
         items: Dict[str, GigMappingSnapshot] = {}
         for content_id, gig in response.gigs.items():
@@ -70,7 +74,8 @@ class GigClient:
         if not ids:
             return {}
         response = await self.client.batch_get_gigs_by_content_ids(
-            gig_pb2.BatchGetGigsByContentIdsRequest(content_ids=ids)
+            gig_pb2.BatchGetGigsByContentIdsRequest(content_ids=ids),
+            headers=self._headers,
         )
         items: Dict[str, Dict[str, object]] = {}
         for content_id, gig in response.gigs.items():

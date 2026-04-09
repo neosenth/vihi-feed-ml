@@ -8,6 +8,7 @@ from typing import Dict, Iterable
 from content.v1 import content_pb2
 from content.v1.content_connect import InternalContentServiceClient
 
+from app.clients._internal import internal_service_headers
 from app.config import Settings
 from app.domain import ContentSnapshot
 
@@ -22,6 +23,7 @@ class ContentClient:
     """Thin async client for content enrichment."""
 
     def __init__(self, settings: Settings):
+        self._headers = internal_service_headers(settings)
         self.client = InternalContentServiceClient(
             settings.content_service_url,
             grpc=True,
@@ -33,7 +35,8 @@ class ContentClient:
         if not ids:
             return {}
         response = await self.client.batch_get_contents_by_ids(
-            content_pb2.BatchGetContentsByIdsRequest(content_ids=ids)
+            content_pb2.BatchGetContentsByIdsRequest(content_ids=ids),
+            headers=self._headers,
         )
         items: Dict[str, ContentSnapshot] = {}
         for item in response.items:
