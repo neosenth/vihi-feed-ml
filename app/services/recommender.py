@@ -1,242 +1,338 @@
-"""Main recommendation service combining all scoring signals."""
+"""Recommendation service backed by the ML-owned feature store."""
+
+from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
-from typing import List, Dict, Optional, Tuple
+import math
+from datetime import UTC, datetime
+from typing import Dict, List, Sequence
+
 import numpy as np
 
 from app.config import Settings
+from app.domain import RecommendationRequest, RecommendationResponse, ScoredContent
+from app.models import MLCandidateStat, MLItemFeature, MLUserProfile
+from app.repositories.feature_store import FeatureStoreRepository
 from app.services.location import LocationScorer
-from app.services.similarity import SimilarityScorer
-from app.services.collaborative import CollaborativeScorer
-from app.features.user_profile import UserProfileStore
-from app.features.video_index import VideoIndex
+
 
 logger = logging.getLogger(__name__)
 
 
-@dataclass
-class ScoredContent:
-    """A content item with its recommendation score."""
-    content_id: str
-    score: float
-    score_breakdown: Dict[str, float] = field(default_factory=dict)
-
-
-@dataclass
-class RecommendationRequest:
-    """Request for recommendations."""
-    user_id: str
-    user_lat: Optional[float] = None
-    user_lng: Optional[float] = None
-    count: int = 50
-    exclude_content_ids: List[str] = field(default_factory=list)
-    feed_type: str = "fyp"
-
-
 class RecommendationService:
-    """Orchestrates recommendation scoring from multiple signals."""
-    
-    def __init__(self, settings: Settings):
+    """Generates heuristic recommendations from the ML feature store."""
+
+    def __init__(self, settings: Settings, repository: FeatureStoreRepository):
         self.settings = settings
-        self.video_index = VideoIndex(settings)
-        self.user_profile_store = UserProfileStore(settings)
-        
+        self.repository = repository
         self.location_scorer = LocationScorer(settings)
-        self.similarity_scorer = SimilarityScorer(settings, self.video_index)
-        self.collaborative_scorer = CollaborativeScorer(settings)
-    
-    async def initialize(self):
-        """Initialize all components."""
-        logger.info("Initializing recommendation service...")
-        await self.video_index.initialize()
-        await self.user_profile_store.initialize()
-        logger.info("Recommendation service initialized")
-    
-    async def get_recommendations(
-        self,
-        request: RecommendationRequest
-    ) -> List[ScoredContent]:
-        """
-        Get personalized video recommendations.
-        
-        Args:
-            request: Recommendation request parameters
-        
-        Returns:
-            List of scored content items, sorted by score descending
-        """
-        logger.info(f"Getting recommendations for user {request.user_id}")
-        
-        # Get user profile
-        user_profile = await self.user_profile_store.get_profile(request.user_id)
-        
-        # Get candidate pool
-        candidates = await self._get_candidates(request, user_profile)
-        
-        if not candidates:
-            logger.warning(f"No candidates found for user {request.user_id}")
-            return []
-        
-        # Score candidates
-        scored = await self._score_candidates(
-            candidates=candidates,
-            request=request,
-            user_profile=user_profile
-        )
-        
-        # Sort by score
-        scored.sort(key=lambda x: x.score, reverse=True)
-        
-        # Return top N
-        return scored[:request.count]
-    
-    async def _get_candidates(
-        self,
-        request: RecommendationRequest,
-        user_profile: Optional[Dict]
-    ) -> List[str]:
-        """Get candidate video IDs from multiple sources."""
-        candidates = set()
-        exclude_set = set(request.exclude_content_ids)
-        
-        # Source 1: Nearby videos
-        if request.user_lat and request.user_lng:
-            nearby = await self.video_index.get_nearby_videos(
-                lat=request.user_lat,
-                lng=request.user_lng,
-                radius_km=self.settings.location_regional_km,
-                limit=200
+
+    async def initialize(self) -> None:
+        """Initialize the recommendation service."""
+
+        logger.info("Recommendation service initialized with feature-store reads")
+
+    async def get_recommendations(self, request: RecommendationRequest) -> RecommendationResponse:
+        """Fetch and score content recommendations."""
+
+        profile = await self.repository.get_user_profile(request.user_id)
+        candidate_ids = await self._get_candidate_ids(request, profile)
+        items = await self.repository.get_item_features(candidate_ids)
+        stats = await self.repository.get_candidate_stats(candidate_ids, window="7d")
+
+        scored_contents: List[ScoredContent] = []
+        used_fallback_features = profile is None
+        for content_id in candidate_ids:
+            item = items.get(content_id)
+            if item is None or not item.is_rankable:
+                used_fallback_features = True
+                continue
+
+            stat = stats.get(content_id)
+            item_score = self._score_item(
+                request=request,
+                profile=profile,
+                item=item,
+                stat=stat,
             )
-            for v in nearby:
-                if v not in exclude_set:
-                    candidates.add(v)
-        
-        # Source 2: Similar to user's embedding (content-based)
-        if user_profile and user_profile.get("embedding") is not None:
-            similar = await self.video_index.get_similar_videos(
-                embedding=user_profile["embedding"],
-                limit=200,
-                exclude_content_ids=list(exclude_set)
-            )
-            for v, score in similar:
-                candidates.add(v)
-        
-        # Source 3: Top quality videos (fallback/popular)
-        top_videos = await self.video_index.get_top_videos(limit=200)
-        for v in top_videos:
-            if v not in exclude_set:
-                candidates.add(v)
-        
-        return list(candidates)[:self.settings.candidate_pool_size]
-    
-    async def _score_candidates(
-        self,
-        candidates: List[str],
-        request: RecommendationRequest,
-        user_profile: Optional[Dict]
-    ) -> List[ScoredContent]:
-        """Score all candidate videos."""
-        scored_contents = []
-        
-        # Get video metadata in batch
-        video_metadata = await self.video_index.get_video_metadata(candidates)
-        
-        for video_id in candidates:
-            metadata = video_metadata.get(video_id, {})
-            
-            # Calculate individual scores
-            location_score = 0.0
-            if request.user_lat and request.user_lng:
-                location_score = self.location_scorer.score(
-                    user_lat=request.user_lat,
-                    user_lng=request.user_lng,
-                    video_lat=metadata.get("latitude"),
-                    video_lng=metadata.get("longitude")
+            used_fallback_features = used_fallback_features or item_score["used_fallback"]
+            breakdown = item_score["breakdown"]
+            scored_contents.append(
+                ScoredContent(
+                    content_id=content_id,
+                    score=breakdown["total"],
+                    score_breakdown=breakdown if request.include_score_breakdown else {},
                 )
-            
-            similarity_score = await self.similarity_scorer.score(
-                user_profile=user_profile,
-                video_id=video_id
             )
-            
-            collaborative_score = await self.collaborative_scorer.score(
-                user_id=request.user_id,
-                video_id=video_id
-            )
-            
-            engagement_score = self._engagement_score(metadata)
-            freshness_score = self._freshness_score(metadata)
-            creator_affinity = self._creator_affinity_score(user_profile, metadata)
-            
-            # Combine scores with weights
-            total_score = (
-                location_score * self.settings.location_weight +
-                similarity_score * self.settings.similarity_weight +
-                collaborative_score * self.settings.collaborative_weight +
-                engagement_score * self.settings.engagement_weight +
-                freshness_score * self.settings.freshness_weight +
-                creator_affinity * self.settings.creator_affinity_weight
-            )
-            
-            scored_contents.append(ScoredContent(
-                content_id=video_id,
-                score=total_score,
-                score_breakdown={
-                    "location": location_score,
-                    "similarity": similarity_score,
-                    "collaborative": collaborative_score,
-                    "engagement": engagement_score,
-                    "freshness": freshness_score,
-                    "creator_affinity": creator_affinity,
-                }
-            ))
-        
-        return scored_contents
-    
-    def _engagement_score(self, metadata: Dict) -> float:
-        """Calculate engagement score from video metrics."""
-        views = metadata.get("view_count", 0)
-        likes = metadata.get("like_count", 0)
-        comments = metadata.get("comment_count", 0)
-        shares = metadata.get("share_count", 0)
-        
-        if views == 0:
-            return 0.0
-        
-        # Engagement rate with weighted actions
-        engagement = (likes + comments * 2 + shares * 3) / views
-        
-        # Normalize to 0-1 (assuming max engagement rate of 0.2)
-        return min(engagement / 0.2, 1.0)
-    
-    def _freshness_score(self, metadata: Dict) -> float:
-        """Calculate freshness score based on video age."""
-        import time
-        
-        created_at = metadata.get("created_at")
-        if not created_at:
-            return 0.5
-        
-        # Age in hours
-        age_hours = (time.time() - created_at) / 3600
-        
-        # Exponential decay: 1.0 at 0 hours, 0.5 at 24 hours, 0.25 at 48 hours
-        return np.exp(-age_hours / 24)
-    
-    def _creator_affinity_score(
+
+        scored_contents.sort(key=lambda item: item.score, reverse=True)
+        return RecommendationResponse(
+            contents=scored_contents[: request.limit],
+            model_version=self.settings.model_version,
+            used_fallback_features=used_fallback_features,
+        )
+
+    async def _get_candidate_ids(
         self,
-        user_profile: Optional[Dict],
-        metadata: Dict
-    ) -> float:
-        """Calculate affinity between user and creator."""
-        if not user_profile:
+        request: RecommendationRequest,
+        profile: MLUserProfile | None,
+    ) -> List[str]:
+        if request.candidate_content_ids:
+            deduped: List[str] = []
+            seen: set[str] = set(request.exclude_content_ids)
+            for content_id in request.candidate_content_ids:
+                if not content_id or content_id in seen:
+                    continue
+                seen.add(content_id)
+                deduped.append(content_id)
+            return deduped
+
+        candidate_ids: List[str] = []
+
+        recent_ids = await self.repository.get_recent_candidate_ids(
+            limit=self.settings.candidate_pool_size,
+            exclude_content_ids=request.exclude_content_ids,
+            candidate_content_ids=request.candidate_content_ids,
+            user_id=request.user_id,
+            viewer_lat=request.viewer_lat,
+            viewer_lng=request.viewer_lng,
+        )
+        candidate_ids.extend(recent_ids)
+
+        if profile and profile.embedding:
+            similar_ids = await self.repository.get_similar_candidate_ids(
+                profile.embedding,
+                limit=self.settings.candidate_pool_size,
+                exclude_content_ids=request.exclude_content_ids + candidate_ids,
+            )
+            candidate_ids.extend(similar_ids)
+
+        deduped: List[str] = []
+        seen: set[str] = set()
+        for content_id in candidate_ids:
+            if not content_id or content_id in seen:
+                continue
+            seen.add(content_id)
+            deduped.append(content_id)
+            if len(deduped) >= self.settings.candidate_pool_size:
+                break
+        return deduped
+
+    def _score_item(
+        self,
+        *,
+        request: RecommendationRequest,
+        profile: MLUserProfile | None,
+        item: MLItemFeature,
+        stat: MLCandidateStat | None,
+    ) -> Dict[str, object]:
+        surface_profile = self._surface_profile(request.surface, item)
+        location_score = 0.0
+        if (
+            request.viewer_lat is not None
+            and request.viewer_lng is not None
+            and item.latitude is not None
+            and item.longitude is not None
+        ):
+            location_score = self.location_scorer.score(
+                user_lat=request.viewer_lat,
+                user_lng=request.viewer_lng,
+                video_lat=item.latitude,
+                video_lng=item.longitude,
+            )
+
+        similarity_score = 0.5
+        creator_affinity_score = 0.0
+        used_fallback = False
+        if profile is not None:
+            creator_affinity_score = self._creator_affinity_score(profile, item)
+            if profile.embedding and item.embedding:
+                similarity_score = self._cosine_similarity(profile.embedding, item.embedding)
+            else:
+                used_fallback = True
+        else:
+            used_fallback = True
+
+        collaborative_score = 0.0
+        engagement_score = item.quality_score or 0.0
+        conversion_score = item.conversion_score or 0.0
+        if stat is not None:
+            collaborative_score = max(
+                0.0,
+                min(1.0, ((stat.engagement_score or 0.0) + (stat.quality_score or 0.0) + (stat.conversion_score or 0.0)) / 3.0),
+            )
+            engagement_score = max(engagement_score, stat.engagement_score or 0.0, stat.quality_score or 0.0)
+            conversion_score = max(conversion_score, stat.conversion_score or 0.0)
+        else:
+            used_fallback = True
+
+        freshness_score = self._freshness_score(item)
+        urgency_score = self._urgency_score(item)
+        novelty_score = freshness_score
+        effective_engagement = engagement_score
+        effective_conversion = conversion_score
+
+        if item.gig_id:
+            effective_engagement = max(
+                0.0,
+                min(
+                    1.0,
+                    engagement_score * surface_profile["gig_engagement_weight"]
+                    + conversion_score * surface_profile["gig_conversion_weight"],
+                ),
+            )
+            effective_conversion = max(conversion_score, urgency_score*0.5)
+
+        total_score = (
+            location_score * surface_profile["location"]
+            + similarity_score * surface_profile["similarity"]
+            + collaborative_score * surface_profile["collaborative"]
+            + effective_engagement * surface_profile["engagement"]
+            + freshness_score * surface_profile["freshness"]
+            + creator_affinity_score * surface_profile["creator_affinity"]
+            + effective_conversion * surface_profile["conversion"]
+            + urgency_score * surface_profile["urgency"]
+            + novelty_score * surface_profile["novelty"]
+        )
+        breakdown = {
+            "location": round(location_score, 6),
+            "similarity": round(similarity_score, 6),
+            "collaborative": round(collaborative_score, 6),
+            "engagement": round(effective_engagement, 6),
+            "freshness": round(freshness_score, 6),
+            "creator_affinity": round(creator_affinity_score, 6),
+            "conversion": round(effective_conversion, 6),
+            "urgency": round(urgency_score, 6),
+            "novelty": round(novelty_score, 6),
+            "total": round(max(0.0, min(1.0, total_score)), 6),
+        }
+        return {"breakdown": breakdown, "used_fallback": used_fallback}
+
+    def _surface_profile(self, surface: str, item: MLItemFeature) -> Dict[str, float]:
+        surface = (surface or "unspecified").strip().lower()
+        if surface == "for_you_mixed":
+            return {
+                "location": 0.14,
+                "similarity": 0.18,
+                "collaborative": 0.18,
+                "engagement": 0.18,
+                "freshness": 0.08,
+                "creator_affinity": 0.08,
+                "conversion": 0.12 if item.gig_id else 0.04,
+                "urgency": 0.06 if item.gig_id else 0.0,
+                "novelty": 0.08,
+                "gig_engagement_weight": 0.35,
+                "gig_conversion_weight": 0.65,
+            }
+        if surface == "following":
+            return {
+                "location": 0.16,
+                "similarity": 0.08,
+                "collaborative": 0.12,
+                "engagement": 0.18,
+                "freshness": 0.18,
+                "creator_affinity": 0.18,
+                "conversion": 0.06 if item.gig_id else 0.02,
+                "urgency": 0.02 if item.gig_id else 0.0,
+                "novelty": 0.02,
+                "gig_engagement_weight": 0.45,
+                "gig_conversion_weight": 0.55,
+            }
+        if surface == "discover_home_gigs":
+            return {
+                "location": 0.08,
+                "similarity": 0.02,
+                "collaborative": 0.10,
+                "engagement": 0.06,
+                "freshness": 0.05,
+                "creator_affinity": 0.02,
+                "conversion": 0.40,
+                "urgency": 0.15,
+                "novelty": 0.05,
+                "gig_engagement_weight": 0.15,
+                "gig_conversion_weight": 0.85,
+            }
+        if surface in {"discover_home_videos", "search_content"}:
+            return {
+                "location": 0.18,
+                "similarity": 0.14,
+                "collaborative": 0.18,
+                "engagement": 0.20,
+                "freshness": 0.10,
+                "creator_affinity": 0.06,
+                "conversion": 0.06 if item.gig_id else 0.0,
+                "urgency": 0.02 if item.gig_id else 0.0,
+                "novelty": 0.06,
+                "gig_engagement_weight": 0.40,
+                "gig_conversion_weight": 0.60,
+            }
+        return {
+            "location": self.settings.location_weight,
+            "similarity": self.settings.similarity_weight,
+            "collaborative": self.settings.collaborative_weight,
+            "engagement": self.settings.engagement_weight,
+            "freshness": self.settings.freshness_weight,
+            "creator_affinity": self.settings.creator_affinity_weight,
+            "conversion": 0.0,
+            "urgency": 0.0,
+            "novelty": 0.0,
+            "gig_engagement_weight": 0.50,
+            "gig_conversion_weight": 0.50,
+        }
+
+    def _urgency_score(self, item: MLItemFeature) -> float:
+        urgency = (item.gig_urgency or "").strip().lower()
+        if urgency in {"urgent", "high", "immediate"}:
+            return 1.0
+        if urgency in {"medium", "soon"}:
+            return 0.6
+        if urgency in {"low", "normal"}:
+            return 0.3
+        return 0.0
+
+    def _creator_affinity_score(self, profile: MLUserProfile, item: MLItemFeature) -> float:
+        components: List[float] = []
+        if item.creator_id:
+            components.append(self._normalize_affinity_value((profile.creator_affinities or {}).get(item.creator_id)))
+        if item.gig_type:
+            components.append(self._normalize_affinity_value((profile.gig_type_affinities or {}).get(item.gig_type)))
+        if item.hashtags:
+            tag_values = [
+                self._normalize_affinity_value((profile.hashtag_affinities or {}).get(tag))
+                for tag in item.hashtags
+            ]
+            tag_values = [value for value in tag_values if value > 0]
+            if tag_values:
+                components.append(sum(tag_values) / len(tag_values))
+        if not components:
             return 0.0
-        
-        creator_id = metadata.get("creator_id")
-        if not creator_id:
+        return max(0.0, min(1.0, sum(components) / len(components)))
+
+    def _freshness_score(self, item: MLItemFeature) -> float:
+        reference = item.published_at or item.updated_at or item.created_at
+        if reference is None:
+            return 0.5
+        if reference.tzinfo is None:
+            reference = reference.replace(tzinfo=UTC)
+        age_hours = max((datetime.now(tz=UTC) - reference.astimezone(UTC)).total_seconds() / 3600.0, 0.0)
+        return max(0.0, min(1.0, float(math.exp(-age_hours / 48.0))))
+
+    def _normalize_affinity_value(self, value: float | int | str | None) -> float:
+        if value is None:
             return 0.0
-        
-        # Check creator affinities in user profile
-        creator_affinities = user_profile.get("creator_affinities", {})
-        return creator_affinities.get(creator_id, 0.0)
+        numeric = float(value)
+        if numeric <= 0:
+            return 0.0
+        return max(0.0, min(1.0, numeric / 10.0))
+
+    def _cosine_similarity(self, left: Sequence[float], right: Sequence[float]) -> float:
+        lhs = np.asarray(list(left), dtype=np.float32)
+        rhs = np.asarray(list(right), dtype=np.float32)
+        if lhs.size == 0 or rhs.size == 0:
+            return 0.5
+        lhs_norm = np.linalg.norm(lhs)
+        rhs_norm = np.linalg.norm(rhs)
+        if lhs_norm == 0 or rhs_norm == 0:
+            return 0.5
+        cosine = float(np.dot(lhs, rhs) / (lhs_norm * rhs_norm))
+        return max(0.0, min(self.settings.max_similarity_score, (cosine + 1.0) / 2.0))
