@@ -168,6 +168,7 @@ class RecommendationService:
 
         freshness_score = self._freshness_score(item)
         urgency_score = self._urgency_score(item)
+        priority_gate = 0.6 * location_score + 0.4 * max(similarity_score, creator_affinity_score)
         novelty_score = freshness_score
         effective_engagement = engagement_score
         effective_conversion = conversion_score
@@ -176,12 +177,11 @@ class RecommendationService:
             effective_engagement = max(
                 0.0,
                 min(
-                    1.0,
+                1.0,
                     engagement_score * surface_profile["gig_engagement_weight"]
                     + conversion_score * surface_profile["gig_conversion_weight"],
                 ),
             )
-            effective_conversion = max(conversion_score, urgency_score*0.5)
 
         total_score = (
             location_score * surface_profile["location"]
@@ -191,7 +191,7 @@ class RecommendationService:
             + freshness_score * surface_profile["freshness"]
             + creator_affinity_score * surface_profile["creator_affinity"]
             + effective_conversion * surface_profile["conversion"]
-            + urgency_score * surface_profile["urgency"]
+            + (urgency_score * priority_gate) * surface_profile["urgency"]
             + novelty_score * surface_profile["novelty"]
         )
         breakdown = {
@@ -202,7 +202,7 @@ class RecommendationService:
             "freshness": round(freshness_score, 6),
             "creator_affinity": round(creator_affinity_score, 6),
             "conversion": round(effective_conversion, 6),
-            "urgency": round(urgency_score, 6),
+            "urgency": round(urgency_score * priority_gate, 6),
             "novelty": round(novelty_score, 6),
             "total": round(max(0.0, min(1.0, total_score)), 6),
         }
@@ -219,7 +219,7 @@ class RecommendationService:
                 "freshness": 0.08,
                 "creator_affinity": 0.08,
                 "conversion": 0.12 if item.gig_id else 0.04,
-                "urgency": 0.06 if item.gig_id else 0.0,
+                "urgency": 0.12 if item.gig_id else 0.0,
                 "novelty": 0.08,
                 "gig_engagement_weight": 0.35,
                 "gig_conversion_weight": 0.65,
@@ -233,7 +233,7 @@ class RecommendationService:
                 "freshness": 0.18,
                 "creator_affinity": 0.18,
                 "conversion": 0.06 if item.gig_id else 0.02,
-                "urgency": 0.02 if item.gig_id else 0.0,
+                "urgency": 0.04 if item.gig_id else 0.0,
                 "novelty": 0.02,
                 "gig_engagement_weight": 0.45,
                 "gig_conversion_weight": 0.55,
@@ -247,7 +247,7 @@ class RecommendationService:
                 "freshness": 0.05,
                 "creator_affinity": 0.02,
                 "conversion": 0.40,
-                "urgency": 0.15,
+                "urgency": 0.22,
                 "novelty": 0.05,
                 "gig_engagement_weight": 0.15,
                 "gig_conversion_weight": 0.85,
@@ -261,7 +261,7 @@ class RecommendationService:
                 "freshness": 0.10,
                 "creator_affinity": 0.06,
                 "conversion": 0.06 if item.gig_id else 0.0,
-                "urgency": 0.02 if item.gig_id else 0.0,
+                "urgency": 0.06 if item.gig_id else 0.0,
                 "novelty": 0.06,
                 "gig_engagement_weight": 0.40,
                 "gig_conversion_weight": 0.60,
@@ -282,12 +282,10 @@ class RecommendationService:
 
     def _urgency_score(self, item: MLItemFeature) -> float:
         urgency = (item.gig_urgency or "").strip().lower()
-        if urgency in {"urgent", "high", "immediate"}:
+        if urgency == "urgent":
             return 1.0
-        if urgency in {"medium", "soon"}:
-            return 0.6
-        if urgency in {"low", "normal"}:
-            return 0.3
+        if urgency == "high_priority":
+            return 0.65
         return 0.0
 
     def _creator_affinity_score(self, profile: MLUserProfile, item: MLItemFeature) -> float:

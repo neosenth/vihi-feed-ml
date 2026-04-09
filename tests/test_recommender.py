@@ -154,3 +154,66 @@ async def test_discover_gigs_surface_prefers_conversion_signals() -> None:
     )
 
     assert [item.content_id for item in response.contents][:1] == ["content-2"]
+
+
+@pytest.mark.asyncio
+async def test_priority_scoring_prefers_urgent_then_high_priority_then_regular() -> None:
+    repository = FakeRepository()
+    repository.items["content-1"].gig_id = "gig-1"
+    repository.items["content-2"].gig_id = "gig-2"
+
+    high_priority_item = MLItemFeature(
+        content_id="content-3",
+        creator_id="creator-1",
+        caption="nearby high priority repair",
+        hashtags=["#tools"],
+        latitude=28.6138,
+        longitude=77.2091,
+        is_rankable=True,
+        quality_score=0.7,
+        conversion_score=0.5,
+        gig_type="on_site",
+        gig_urgency="high_priority",
+        published_at=datetime(2026, 4, 8, 10, 0, tzinfo=UTC),
+    )
+    high_priority_item.embedding = [1.0] + [0.0] * 383
+
+    regular_item = MLItemFeature(
+        content_id="content-4",
+        creator_id="creator-1",
+        caption="nearby regular repair",
+        hashtags=["#tools"],
+        latitude=28.6137,
+        longitude=77.2092,
+        is_rankable=True,
+        quality_score=0.7,
+        conversion_score=0.5,
+        gig_type="on_site",
+        gig_urgency="regular",
+        published_at=datetime(2026, 4, 8, 10, 0, tzinfo=UTC),
+    )
+    regular_item.embedding = [1.0] + [0.0] * 383
+
+    repository.items["content-3"] = high_priority_item
+    repository.items["content-4"] = regular_item
+    repository.stats["content-3"] = repository.stats["content-1"]
+    repository.stats["content-4"] = repository.stats["content-1"]
+
+    recommender = RecommendationService(settings, repository)
+    response = await recommender.get_recommendations(
+        RecommendationRequest(
+            user_id="user-1",
+            limit=4,
+            candidate_content_ids=["content-1", "content-3", "content-4"],
+            viewer_lat=28.6139,
+            viewer_lng=77.2090,
+            surface="for_you_mixed",
+            include_score_breakdown=True,
+        )
+    )
+
+    assert [item.content_id for item in response.contents] == [
+        "content-1",
+        "content-3",
+        "content-4",
+    ]
