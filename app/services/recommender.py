@@ -142,12 +142,14 @@ class RecommendationService:
             )
 
         similarity_score = 0.5
+        similarity_signal = 0.0
         creator_affinity_score = 0.0
         used_fallback = False
         if profile is not None:
             creator_affinity_score = self._creator_affinity_score(profile, item)
             if profile.embedding and item.embedding:
                 similarity_score = self._cosine_similarity(profile.embedding, item.embedding)
+                similarity_signal = similarity_score
             else:
                 used_fallback = True
         else:
@@ -168,7 +170,7 @@ class RecommendationService:
 
         freshness_score = self._freshness_score(item)
         urgency_score = self._urgency_score(item)
-        priority_gate = 0.6 * location_score + 0.4 * max(similarity_score, creator_affinity_score)
+        priority_gate = 0.6 * location_score + 0.4 * max(similarity_signal, creator_affinity_score)
         novelty_score = freshness_score
         effective_engagement = engagement_score
         effective_conversion = conversion_score

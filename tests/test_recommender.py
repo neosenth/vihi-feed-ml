@@ -217,3 +217,29 @@ async def test_priority_scoring_prefers_urgent_then_high_priority_then_regular()
         "content-3",
         "content-4",
     ]
+
+
+@pytest.mark.asyncio
+async def test_priority_gate_does_not_use_fallback_similarity_as_preference() -> None:
+    repository = FakeRepository()
+    repository.profile.creator_affinities = {}
+    repository.profile.hashtag_affinities = {}
+    repository.profile.gig_type_affinities = {}
+    repository.profile.embedding = None
+
+    repository.items["content-1"].gig_id = "gig-1"
+    repository.items["content-1"].gig_urgency = "urgent"
+    repository.items["content-1"].embedding = None
+
+    recommender = RecommendationService(settings, repository)
+    response = await recommender.get_recommendations(
+        RecommendationRequest(
+            user_id="user-1",
+            limit=1,
+            candidate_content_ids=["content-1"],
+            surface="for_you_mixed",
+            include_score_breakdown=True,
+        )
+    )
+
+    assert response.contents[0].score_breakdown["urgency"] == 0.0
