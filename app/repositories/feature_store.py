@@ -220,7 +220,7 @@ class FeatureStoreRepository:
                 select(MLCandidateStat).where(
                     and_(
                         MLCandidateStat.content_id.in_(list(content_ids)),
-                        MLCandidateStat.window == window,
+                        MLCandidateStat.stats_window == window,
                     )
                 )
             )
@@ -235,9 +235,9 @@ class FeatureStoreRepository:
         window_start: datetime,
         window_end: datetime,
     ) -> MLCandidateStat:
-        row = await session.get(MLCandidateStat, {"content_id": content_id, "window": window})
+        row = await session.get(MLCandidateStat, {"content_id": content_id, "stats_window": window})
         if row is None:
-            row = MLCandidateStat(content_id=content_id, window=window)
+            row = MLCandidateStat(content_id=content_id, stats_window=window)
             session.add(row)
         for field_name, value in counts.items():
             setattr(row, field_name, max(0, value))
@@ -250,9 +250,9 @@ class FeatureStoreRepository:
             return
         now = utc_now()
         for window in ROLLING_WINDOWS:
-            row = await session.get(MLCandidateStat, {"content_id": content_id, "window": window})
+            row = await session.get(MLCandidateStat, {"content_id": content_id, "stats_window": window})
             if row is None:
-                row = MLCandidateStat(content_id=content_id, window=window)
+                row = MLCandidateStat(content_id=content_id, stats_window=window)
                 session.add(row)
             for field_name, delta in deltas.items():
                 current = getattr(row, field_name, 0) or 0

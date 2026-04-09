@@ -161,7 +161,7 @@ class MLCandidateStat(Base):
     __tablename__ = "ml_candidate_stats"
 
     content_id = Column(String(64), primary_key=True)
-    window = Column(String(8), primary_key=True)
+    stats_window = Column(String(8), primary_key=True)
     view_count = Column(Integer, nullable=False, default=0)
     completion_count = Column(Integer, nullable=False, default=0)
     skip_count = Column(Integer, nullable=False, default=0)

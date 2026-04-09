@@ -57,14 +57,14 @@ class FakeRepository:
         self.stats = {
             "content-1": MLCandidateStat(
                 content_id="content-1",
-                window="7d",
+                stats_window="7d",
                 engagement_score=0.9,
                 quality_score=0.8,
                 conversion_score=0.7,
             ),
             "content-2": MLCandidateStat(
                 content_id="content-2",
-                window="7d",
+                stats_window="7d",
                 engagement_score=0.3,
                 quality_score=0.3,
                 conversion_score=0.1,

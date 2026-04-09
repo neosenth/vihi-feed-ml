@@ -238,7 +238,7 @@ def upgrade() -> None:
         """
         CREATE TABLE IF NOT EXISTS ml_candidate_stats (
             content_id VARCHAR(64) NOT NULL,
-            window VARCHAR(8) NOT NULL,
+            stats_window VARCHAR(8) NOT NULL,
             view_count INTEGER NOT NULL DEFAULT 0,
             completion_count INTEGER NOT NULL DEFAULT 0,
             skip_count INTEGER NOT NULL DEFAULT 0,
@@ -256,7 +256,7 @@ def upgrade() -> None:
             window_start TIMESTAMPTZ,
             window_end TIMESTAMPTZ,
             updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-            PRIMARY KEY (content_id, window)
+            PRIMARY KEY (content_id, stats_window)
         )
         """
     )
