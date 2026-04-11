@@ -4,13 +4,20 @@ from __future__ import annotations
 
 import logging
 import math
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Dict, List, Sequence
 
 import numpy as np
 
 from app.config import Settings
-from app.domain import RecommendationRequest, RecommendationResponse, ScoredContent
+from app.domain import (
+    NotificationRecipientRankingRequest,
+    NotificationRecipientRankingResponse,
+    RecommendationRequest,
+    RecommendationResponse,
+    ScoredContent,
+    ScoredNotificationRecipient,
+)
 from app.models import MLCandidateStat, MLItemFeature, MLUserProfile
 from app.repositories.feature_store import FeatureStoreRepository
 from app.services.location import LocationScorer
@@ -70,6 +77,93 @@ class RecommendationService:
             contents=scored_contents[: request.limit],
             model_version=self.settings.model_version,
             used_fallback_features=used_fallback_features,
+        )
+
+    async def rank_notification_recipients(
+        self,
+        request: NotificationRecipientRankingRequest,
+    ) -> NotificationRecipientRankingResponse:
+        """Fetch and score recipients for a newly published content item."""
+
+        item = await self.repository.get_item_feature(request.content_id)
+        if item is None or not item.is_rankable:
+            return NotificationRecipientRankingResponse(
+                recipients=[],
+                model_version=self.settings.model_version,
+                used_fallback_features=True,
+                candidate_count=0,
+                threshold_drops=0,
+            )
+
+        candidate_stat_map = await self.repository.get_candidate_stats([request.content_id], window="7d")
+        stat = candidate_stat_map.get(request.content_id)
+        inactive_since = datetime.now(tz=UTC) - timedelta(days=self.settings.notification_active_user_cutoff_days)
+        exclusions = {value for value in request.exclude_user_ids if value}
+        exclusions.add(request.creator_id)
+
+        seed_scores: Dict[str, float]
+        lane = self._notification_lane(request.surface)
+        if lane == "following":
+            candidate_ids = await self.repository.get_active_follower_recipient_ids(
+                creator_id=request.creator_id,
+                limit=min(max(request.limit, 1), self.settings.notification_following_candidate_limit),
+                exclude_user_ids=list(exclusions),
+                inactive_since=inactive_since,
+            )
+            seed_scores = {user_id: 1.0 for user_id in candidate_ids}
+        else:
+            seed_scores = await self.repository.get_interest_recipient_seed_scores(
+                item=item,
+                creator_id=request.creator_id,
+                limit=min(max(request.limit, 1), self.settings.notification_interest_candidate_limit),
+                exclude_user_ids=list(exclusions),
+                inactive_since=inactive_since,
+            )
+
+        candidate_ids = list(seed_scores.keys())
+        profiles = await self.repository.get_user_profiles(candidate_ids)
+        recipients: List[ScoredNotificationRecipient] = []
+        used_fallback_features = stat is None or item.embedding is None
+        threshold_drops = 0
+        threshold = (
+            self.settings.notification_following_send_threshold
+            if lane == "following"
+            else self.settings.notification_interest_send_threshold
+        )
+
+        for user_id in candidate_ids:
+            profile = profiles.get(user_id)
+            if profile is None:
+                used_fallback_features = True
+                continue
+            score_info = self._score_notification_recipient(
+                lane=lane,
+                profile=profile,
+                item=item,
+                stat=stat,
+                seed_score=seed_scores.get(user_id, 0.0),
+            )
+            used_fallback_features = used_fallback_features or score_info["used_fallback"]
+            breakdown = score_info["breakdown"]
+            if breakdown["total"] < threshold:
+                threshold_drops += 1
+                continue
+            recipients.append(
+                ScoredNotificationRecipient(
+                    user_id=user_id,
+                    score=breakdown["total"],
+                    lane=lane,
+                    score_breakdown=breakdown,
+                )
+            )
+
+        recipients.sort(key=lambda item: item.score, reverse=True)
+        return NotificationRecipientRankingResponse(
+            recipients=recipients[: request.limit],
+            model_version=self.settings.model_version,
+            used_fallback_features=used_fallback_features,
+            candidate_count=len(candidate_ids),
+            threshold_drops=threshold_drops,
         )
 
     async def _get_candidate_ids(
@@ -280,6 +374,124 @@ class RecommendationService:
             "gig_conversion_weight": 0.50,
         }
 
+    def _notification_lane(self, surface: str) -> str:
+        normalized = (surface or "").strip().lower()
+        if normalized.endswith("following"):
+            return "following"
+        return "interest"
+
+    def _notification_surface_profile(self, lane: str, item: MLItemFeature) -> Dict[str, float]:
+        if lane == "following":
+            return {
+                "lane_prior": 0.12,
+                "creator_affinity": 0.24,
+                "hashtag_affinity": 0.06,
+                "gig_type_affinity": 0.05 if item.gig_id else 0.0,
+                "similarity": 0.10,
+                "collaborative": 0.08,
+                "freshness": 0.16,
+                "engagement_tendency": 0.10,
+                "share_tendency": 0.05,
+                "conversion_tendency": 0.06 if item.gig_id else 0.0,
+                "urgency": 0.05 if item.gig_id else 0.0,
+                "local_preference": 0.08 if item.latitude is not None and item.longitude is not None else 0.0,
+            }
+        return {
+            "lane_prior": 0.10,
+            "creator_affinity": 0.14,
+            "hashtag_affinity": 0.18,
+            "gig_type_affinity": 0.08 if item.gig_id else 0.0,
+            "similarity": 0.22,
+            "collaborative": 0.10,
+            "freshness": 0.14,
+            "engagement_tendency": 0.08,
+            "share_tendency": 0.04,
+            "conversion_tendency": 0.07 if item.gig_id else 0.0,
+            "urgency": 0.04 if item.gig_id else 0.0,
+            "local_preference": 0.05 if item.latitude is not None and item.longitude is not None else 0.0,
+        }
+
+    def _score_notification_recipient(
+        self,
+        *,
+        lane: str,
+        profile: MLUserProfile,
+        item: MLItemFeature,
+        stat: MLCandidateStat | None,
+        seed_score: float,
+    ) -> Dict[str, object]:
+        profile_weights = self._notification_surface_profile(lane, item)
+        creator_affinity = self._normalize_affinity_value((profile.creator_affinities or {}).get(item.creator_id))
+        hashtag_affinity = self._hashtag_affinity_score(profile, item)
+        gig_type_affinity = self._normalize_affinity_value((profile.gig_type_affinities or {}).get(item.gig_type))
+        similarity = 0.5
+        used_fallback = False
+        if profile.embedding and item.embedding:
+            similarity = self._cosine_similarity(profile.embedding, item.embedding)
+        else:
+            used_fallback = True
+        collaborative = 0.0
+        if stat is not None:
+            collaborative = max(
+                0.0,
+                min(1.0, ((stat.engagement_score or 0.0) + (stat.quality_score or 0.0) + (stat.conversion_score or 0.0)) / 3.0),
+            )
+        else:
+            used_fallback = True
+        freshness = self._freshness_score(item)
+        urgency = self._urgency_score(item)
+        engagement_tendency = max(
+            0.0,
+            min(
+                1.0,
+                (
+                    (profile.completion_tendency or 0.0)
+                    + (profile.bookmark_tendency or 0.0)
+                    + (profile.share_tendency or 0.0)
+                )
+                / 3.0,
+            ),
+        )
+        share_tendency = max(0.0, min(1.0, profile.share_tendency or 0.0))
+        conversion_tendency = max(0.0, min(1.0, profile.conversion_tendency or 0.0))
+        local_preference = 0.0
+        if item.latitude is not None and item.longitude is not None:
+            local_preference = self._normalize_affinity_value(
+                (profile.local_preference_hints or {}).get("local_positive_events")
+            )
+        lane_prior = max(0.0, min(1.0, seed_score / 10.0 if lane == "interest" else seed_score))
+
+        total_score = (
+            lane_prior * profile_weights["lane_prior"]
+            + creator_affinity * profile_weights["creator_affinity"]
+            + hashtag_affinity * profile_weights["hashtag_affinity"]
+            + gig_type_affinity * profile_weights["gig_type_affinity"]
+            + similarity * profile_weights["similarity"]
+            + collaborative * profile_weights["collaborative"]
+            + freshness * profile_weights["freshness"]
+            + engagement_tendency * profile_weights["engagement_tendency"]
+            + share_tendency * profile_weights["share_tendency"]
+            + conversion_tendency * profile_weights["conversion_tendency"]
+            + urgency * profile_weights["urgency"]
+            + local_preference * profile_weights["local_preference"]
+        )
+        breakdown = {
+            "lane_prior": round(lane_prior, 6),
+            "creator_affinity": round(creator_affinity, 6),
+            "hashtag_affinity": round(hashtag_affinity, 6),
+            "gig_type_affinity": round(gig_type_affinity, 6),
+            "similarity": round(similarity, 6),
+            "collaborative": round(collaborative, 6),
+            "freshness": round(freshness, 6),
+            "engagement_tendency": round(engagement_tendency, 6),
+            "share_tendency": round(share_tendency, 6),
+            "conversion_tendency": round(conversion_tendency, 6),
+            "urgency": round(urgency, 6),
+            "local_preference": round(local_preference, 6),
+            "total": round(max(0.0, min(1.0, total_score)), 6),
+        }
+        return {"breakdown": breakdown, "used_fallback": used_fallback}
+
     def _urgency_score(self, item: MLItemFeature) -> float:
         urgency = (item.gig_urgency or "").strip().lower()
         if urgency == "urgent":
@@ -307,6 +519,18 @@ class RecommendationService:
         if not components:
             return 0.0
         return max(0.0, min(1.0, sum(components) / len(components)))
+
+    def _hashtag_affinity_score(self, profile: MLUserProfile, item: MLItemFeature) -> float:
+        if not item.hashtags:
+            return 0.0
+        values = [
+            self._normalize_affinity_value((profile.hashtag_affinities or {}).get(tag))
+            for tag in item.hashtags
+        ]
+        values = [value for value in values if value > 0]
+        if not values:
+            return 0.0
+        return max(0.0, min(1.0, sum(values) / len(values)))
 
     def _freshness_score(self, item: MLItemFeature) -> float:
         reference = item.published_at or item.updated_at or item.created_at

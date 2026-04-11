@@ -74,6 +74,12 @@ class Settings(BaseSettings):
     candidate_pool_size: int = 500
     final_recommendations: int = 50
     model_version: str = "phase7-v1"
+    notification_active_user_cutoff_days: int = 30
+    notification_following_candidate_limit: int = 500
+    notification_interest_candidate_limit: int = 250
+    notification_following_send_threshold: float = 0.55
+    notification_interest_send_threshold: float = 0.70
+    reverse_affinity_index_limit: int = 128
 
     # Scoring weights
     location_weight: float = 0.25

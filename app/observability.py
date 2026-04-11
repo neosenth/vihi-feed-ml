@@ -46,6 +46,38 @@ recommendation_in_flight = Gauge(
     "feed_ml_recommendation_in_flight",
     "In-flight recommendation requests.",
 )
+notification_recipient_requests_total = Counter(
+    "feed_ml_notification_recipient_requests_total",
+    "Notification recipient ranking requests by lane and outcome.",
+    ["lane", "outcome"],
+)
+notification_recipient_duration_seconds = Histogram(
+    "feed_ml_notification_recipient_duration_seconds",
+    "Notification recipient ranking duration by lane and outcome.",
+    ["lane", "outcome"],
+)
+notification_candidate_count = Histogram(
+    "feed_ml_notification_candidate_count",
+    "Candidate counts considered for notification ranking.",
+    ["lane"],
+    buckets=(10, 25, 50, 100, 150, 250, 500, 1000),
+)
+notification_returned_count = Histogram(
+    "feed_ml_notification_returned_count",
+    "Recipient counts returned for notification ranking.",
+    ["lane"],
+    buckets=(10, 25, 50, 100, 150, 250, 500),
+)
+notification_threshold_drops_total = Counter(
+    "feed_ml_notification_threshold_drops_total",
+    "Recipient candidates dropped by ranking threshold.",
+    ["lane"],
+)
+notification_fallback_features_total = Counter(
+    "feed_ml_notification_fallback_features_total",
+    "Notification recipient requests that used fallback features.",
+    ["lane"],
+)
 consumer_events_total = Counter(
     "feed_ml_consumer_events_total",
     "Consumer outcomes by subject and outcome.",
@@ -115,6 +147,30 @@ def record_recommendation(
     recommendation_returned.labels(surface=surface).observe(max(returned_count, 0))
     if used_fallback_features:
         used_fallback_features_total.labels(surface=surface).inc()
+
+
+def record_notification_recipient_ranking(
+    *,
+    lane: str,
+    outcome: str,
+    duration_seconds: float,
+    candidate_count: int,
+    returned_count: int,
+    threshold_drops: int,
+    used_fallback_features: bool,
+) -> None:
+    lane = sanitize_label(lane)
+    outcome = sanitize_label(outcome)
+    notification_recipient_requests_total.labels(lane=lane, outcome=outcome).inc()
+    notification_recipient_duration_seconds.labels(lane=lane, outcome=outcome).observe(
+        max(duration_seconds, 0.0)
+    )
+    notification_candidate_count.labels(lane=lane).observe(max(candidate_count, 0))
+    notification_returned_count.labels(lane=lane).observe(max(returned_count, 0))
+    if threshold_drops > 0:
+        notification_threshold_drops_total.labels(lane=lane).inc(threshold_drops)
+    if used_fallback_features:
+        notification_fallback_features_total.labels(lane=lane).inc()
 
 
 def record_consumer_event(subject: str, outcome: str) -> None:

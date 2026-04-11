@@ -123,6 +123,19 @@ class FeatureUpdateService:
 
         item = await self._apply_item_updates(session, event)
         profile = await self._apply_profile_updates(session, event, item)
+        if profile is not None:
+            if self._should_refresh_reverse_affinity_indexes(event, item):
+                await self.repository.sync_reverse_affinity_indexes(
+                    session,
+                    profile,
+                    limit_per_index=self.settings.reverse_affinity_index_limit,
+                )
+            else:
+                await self.repository.touch_reverse_affinity_activity(
+                    session,
+                    user_id=profile.user_id,
+                    last_active_at=profile.last_active_at,
+                )
 
         if profile and self._should_refresh_user_embedding(event.action_label):
             await self.repository.enqueue_embedding_job(
@@ -236,6 +249,18 @@ class FeatureUpdateService:
             self._apply_profile_total_updates(profile, event)
         self._apply_profile_affinity_updates(profile, item, event)
         self._recompute_profile_tendencies(profile)
+        if self._should_refresh_reverse_affinity_indexes(event, item):
+            await self.repository.sync_reverse_affinity_indexes(
+                session,
+                profile,
+                limit_per_index=self.settings.reverse_affinity_index_limit,
+            )
+        else:
+            await self.repository.touch_reverse_affinity_activity(
+                session,
+                user_id=profile.user_id,
+                last_active_at=profile.last_active_at,
+            )
 
     def _apply_profile_total_updates(self, profile: MLUserProfile, event: NormalizedEvent) -> None:
         if event.action_label == "view_counted":
@@ -311,6 +336,13 @@ class FeatureUpdateService:
             "gig_completed": {"total_gig_completion_count": 1},
         }
         return mapping.get(event.action_label, {})
+
+    def _should_refresh_reverse_affinity_indexes(
+        self,
+        event: NormalizedEvent,
+        item: Optional[MLItemFeature],
+    ) -> bool:
+        return item is not None and self.affinity_weights.get(event.action_label) is not None
 
     def _candidate_stat_deltas(self, event: NormalizedEvent) -> Dict[str, int]:
         mapping = {

@@ -155,6 +155,42 @@ class MLUserProfile(Base):
     updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
 
 
+class MLUserCreatorAffinityIndex(Base):
+    """Reverse index from creator affinity to interested users."""
+
+    __tablename__ = "ml_user_creator_affinity_index"
+
+    user_id = Column(String(64), primary_key=True)
+    creator_id = Column(String(64), primary_key=True)
+    affinity_score = Column(Float, nullable=False, default=0.0)
+    last_active_at = Column(DateTime(timezone=True), nullable=True)
+    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
+
+
+class MLUserHashtagAffinityIndex(Base):
+    """Reverse index from hashtag affinity to interested users."""
+
+    __tablename__ = "ml_user_hashtag_affinity_index"
+
+    user_id = Column(String(64), primary_key=True)
+    hashtag = Column(String(255), primary_key=True)
+    affinity_score = Column(Float, nullable=False, default=0.0)
+    last_active_at = Column(DateTime(timezone=True), nullable=True)
+    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
+
+
+class MLUserGigTypeAffinityIndex(Base):
+    """Reverse index from gig-type affinity to interested users."""
+
+    __tablename__ = "ml_user_gig_type_affinity_index"
+
+    user_id = Column(String(64), primary_key=True)
+    gig_type = Column(String(64), primary_key=True)
+    affinity_score = Column(Float, nullable=False, default=0.0)
+    last_active_at = Column(DateTime(timezone=True), nullable=True)
+    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
+
+
 class MLCandidateStat(Base):
     """Rolling stats for ranking candidate quality and conversion."""
 

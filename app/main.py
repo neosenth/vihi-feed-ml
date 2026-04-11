@@ -19,8 +19,14 @@ from app.clients.content_client import ContentClient
 from app.clients.gig_client import GigClient
 from app.clients.user_client import UserClient
 from app.config import settings
-from app.domain import RecommendationRequest
-from app.observability import AdminServer, AdminState, InFlightLimiter, record_recommendation
+from app.domain import NotificationRecipientRankingRequest, RecommendationRequest
+from app.observability import (
+    AdminServer,
+    AdminState,
+    InFlightLimiter,
+    record_notification_recipient_ranking,
+    record_recommendation,
+)
 from app.repositories.feature_store import FeatureStoreRepository
 from app.services.embedding import HashingSVDProvider
 from app.services.feature_updates import FeatureUpdateService
@@ -139,6 +145,90 @@ class FeedMLHandler(FeedMLService):
                 used_fallback_features=False,
             )
             raise ConnectError(Code.INTERNAL, "internal recommendation error")
+        finally:
+            if acquired:
+                self.limiter.release()
+
+    async def rank_notification_recipients(
+        self,
+        request: feed_ml_pb2.RankNotificationRecipientsRequest,
+        ctx: RequestContext,
+    ) -> feed_ml_pb2.RankNotificationRecipientsResponse:
+        started_at = time.perf_counter()
+        lane_name = feed_ml_pb2.NotificationRankingSurface.Name(request.surface).lower().replace(
+            "notification_ranking_surface_", ""
+        )
+        if not request.content_id or not request.creator_id:
+            record_notification_recipient_ranking(
+                lane=lane_name,
+                outcome="invalid",
+                duration_seconds=time.perf_counter() - started_at,
+                candidate_count=0,
+                returned_count=0,
+                threshold_drops=0,
+                used_fallback_features=False,
+            )
+            raise ConnectError(Code.INVALID_ARGUMENT, "content_id and creator_id are required")
+
+        acquired = False
+        try:
+            if not self.limiter.try_acquire():
+                record_notification_recipient_ranking(
+                    lane=lane_name,
+                    outcome="resource_exhausted",
+                    duration_seconds=time.perf_counter() - started_at,
+                    candidate_count=0,
+                    returned_count=0,
+                    threshold_drops=0,
+                    used_fallback_features=False,
+                )
+                raise ConnectError(Code.RESOURCE_EXHAUSTED, "feed-ml overloaded")
+            acquired = True
+            response = await self.recommender.rank_notification_recipients(
+                NotificationRecipientRankingRequest(
+                    content_id=request.content_id,
+                    creator_id=request.creator_id,
+                    surface=lane_name,
+                    limit=request.limit or settings.notification_interest_candidate_limit,
+                    exclude_user_ids=list(request.exclude_user_ids),
+                )
+            )
+            proto_response = feed_ml_pb2.RankNotificationRecipientsResponse(
+                model_version=response.model_version,
+                used_fallback_features=response.used_fallback_features,
+            )
+            for item in response.recipients:
+                proto_item = proto_response.recipients.add()
+                proto_item.user_id = item.user_id
+                proto_item.score = item.score
+                if item.lane == "following":
+                    proto_item.lane = feed_pb2.NotificationRecipientLane.NOTIFICATION_RECIPIENT_LANE_FOLLOWING
+                else:
+                    proto_item.lane = feed_pb2.NotificationRecipientLane.NOTIFICATION_RECIPIENT_LANE_INTEREST
+            record_notification_recipient_ranking(
+                lane=lane_name,
+                outcome="success",
+                duration_seconds=time.perf_counter() - started_at,
+                candidate_count=response.candidate_count,
+                returned_count=len(response.recipients),
+                threshold_drops=response.threshold_drops,
+                used_fallback_features=response.used_fallback_features,
+            )
+            return proto_response
+        except ConnectError:
+            raise
+        except Exception as exc:
+            logger.exception("rank_notification_recipients failed error_type=%s", exc.__class__.__name__)
+            record_notification_recipient_ranking(
+                lane=lane_name,
+                outcome="error",
+                duration_seconds=time.perf_counter() - started_at,
+                candidate_count=0,
+                returned_count=0,
+                threshold_drops=0,
+                used_fallback_features=False,
+            )
+            raise ConnectError(Code.INTERNAL, "internal notification recipient ranking error")
         finally:
             if acquired:
                 self.limiter.release()

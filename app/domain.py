@@ -109,3 +109,35 @@ class RecommendationResponse:
     contents: List[ScoredContent]
     model_version: str
     used_fallback_features: bool = False
+
+
+@dataclass(slots=True)
+class NotificationRecipientRankingRequest:
+    """Internal request to rank recipients for one content item."""
+
+    content_id: str
+    creator_id: str
+    surface: str
+    limit: int = 100
+    exclude_user_ids: List[str] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class ScoredNotificationRecipient:
+    """A user candidate scored for new-post delivery."""
+
+    user_id: str
+    score: float
+    lane: str
+    score_breakdown: Dict[str, float] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
+class NotificationRecipientRankingResponse:
+    """Recipient-ranking response returned by the ML service layer."""
+
+    recipients: List[ScoredNotificationRecipient]
+    model_version: str
+    used_fallback_features: bool = False
+    candidate_count: int = 0
+    threshold_drops: int = 0
