@@ -43,7 +43,7 @@ def upgrade() -> None:
                 CREATE EXTENSION IF NOT EXISTS vector;
             ELSE
                 IF NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector') THEN
-                    RAISE NOTICE 'Extension "vector" not found and user % does not have permissions to create it.', current_user;
+                    RAISE EXCEPTION 'Extension "vector" is required before running feed-ml init schema as user %.', current_user;
                 END IF;
             END IF;
         END $$;
@@ -233,6 +233,13 @@ def upgrade() -> None:
             ON ml_user_profiles(last_active_at DESC);
         """
     )
+    op.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_ml_user_profiles_embedding_hnsw
+            ON ml_user_profiles USING hnsw (embedding vector_cosine_ops)
+            WHERE embedding IS NOT NULL
+        """
+    )
 
     op.execute(
         """
@@ -278,6 +285,75 @@ def upgrade() -> None:
         """
         CREATE INDEX IF NOT EXISTS idx_ml_follow_edges_active
             ON ml_follow_edges(follower_id, is_active, following_id);
+        """
+    )
+    op.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_ml_follow_edges_following_active
+            ON ml_follow_edges (following_id, is_active, updated_at DESC)
+        """
+    )
+    op.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_ml_follow_edges_follower_active
+            ON ml_follow_edges (follower_id, is_active, updated_at DESC)
+        """
+    )
+
+    op.execute(
+        """
+        CREATE TABLE IF NOT EXISTS ml_user_creator_affinity_index (
+            user_id VARCHAR(64) NOT NULL,
+            creator_id VARCHAR(64) NOT NULL,
+            affinity_score DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+            last_active_at TIMESTAMPTZ,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            PRIMARY KEY (user_id, creator_id)
+        )
+        """
+    )
+    op.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_ml_user_creator_affinity_lookup
+            ON ml_user_creator_affinity_index (creator_id, affinity_score DESC, last_active_at DESC)
+        """
+    )
+
+    op.execute(
+        """
+        CREATE TABLE IF NOT EXISTS ml_user_hashtag_affinity_index (
+            user_id VARCHAR(64) NOT NULL,
+            hashtag VARCHAR(255) NOT NULL,
+            affinity_score DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+            last_active_at TIMESTAMPTZ,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            PRIMARY KEY (user_id, hashtag)
+        )
+        """
+    )
+    op.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_ml_user_hashtag_affinity_lookup
+            ON ml_user_hashtag_affinity_index (hashtag, affinity_score DESC, last_active_at DESC)
+        """
+    )
+
+    op.execute(
+        """
+        CREATE TABLE IF NOT EXISTS ml_user_gig_type_affinity_index (
+            user_id VARCHAR(64) NOT NULL,
+            gig_type VARCHAR(64) NOT NULL,
+            affinity_score DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+            last_active_at TIMESTAMPTZ,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            PRIMARY KEY (user_id, gig_type)
+        )
+        """
+    )
+    op.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_ml_user_gig_type_affinity_lookup
+            ON ml_user_gig_type_affinity_index (gig_type, affinity_score DESC, last_active_at DESC)
         """
     )
 
@@ -348,6 +424,9 @@ def downgrade() -> None:
     op.execute("DROP TABLE IF EXISTS ml_reconcile_state")
     op.execute("DROP TABLE IF EXISTS ml_embedding_jobs")
     op.execute("DROP TABLE IF EXISTS ml_gig_content_map")
+    op.execute("DROP TABLE IF EXISTS ml_user_gig_type_affinity_index")
+    op.execute("DROP TABLE IF EXISTS ml_user_hashtag_affinity_index")
+    op.execute("DROP TABLE IF EXISTS ml_user_creator_affinity_index")
     op.execute("DROP TABLE IF EXISTS ml_follow_edges")
     op.execute("DROP TABLE IF EXISTS ml_candidate_stats")
     op.execute("DROP TABLE IF EXISTS ml_user_profiles")
