@@ -51,15 +51,16 @@ class FeatureStoreRepository:
         partition_name = f"ml_user_item_events_{month_start:%Y_%m}"
         if partition_name in self._ensured_partitions:
             return
+        start_ts = month_start.isoformat()
+        end_ts = next_month.isoformat()
         await session.execute(
             text(
                 f"""
                 CREATE TABLE IF NOT EXISTS {partition_name}
                 PARTITION OF ml_user_item_events
-                FOR VALUES FROM (:start_ts) TO (:end_ts)
+                FOR VALUES FROM ('{start_ts}') TO ('{end_ts}')
                 """
-            ),
-            {"start_ts": month_start, "end_ts": next_month},
+            )
         )
         self._ensured_partitions.add(partition_name)
 
