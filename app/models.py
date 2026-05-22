@@ -19,7 +19,7 @@ from sqlalchemy import (
     Text,
     func,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import JSONB, UUID as PGUUID
 
 from app.config import settings
 from app.database import Base
@@ -52,7 +52,7 @@ class MLUserItemEvent(Base):
         PrimaryKeyConstraint("event_row_id", "occurred_at", name="pk_ml_user_item_events"),
     )
 
-    event_row_id = Column(String(36), nullable=False, default=lambda: str(uuid.uuid4()))
+    event_row_id = Column(PGUUID(as_uuid=True), nullable=False, default=uuid.uuid4)
     occurred_at = Column(DateTime(timezone=True), nullable=False)
     received_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
     source_subject = Column(String(255), nullable=False)

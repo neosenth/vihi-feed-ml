@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from app.observability import AdminState, InFlightLimiter
+from app.observability import AdminState, InFlightLimiter, consumer_failures_total, record_consumer_failure
 
 
 def test_admin_state_requires_dependencies_before_ready() -> None:
@@ -43,3 +43,16 @@ def test_inflight_limiter_release_never_goes_negative() -> None:
     limiter.release()
 
     assert limiter.try_acquire() is True
+
+
+def test_consumer_failure_records_bounded_error_class() -> None:
+    labels = {
+        "subject": "vihi_interaction_engagement_events_v1",
+        "error_class": "runtimeerror",
+    }
+    before = consumer_failures_total.labels(**labels)._value.get()
+
+    record_consumer_failure("vihi.interaction.engagement.events.v1", RuntimeError("boom"))
+
+    after = consumer_failures_total.labels(**labels)._value.get()
+    assert after == before + 1

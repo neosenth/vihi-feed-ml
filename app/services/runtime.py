@@ -17,6 +17,7 @@ from app.config import Settings
 from app.database import session_scope
 from app.observability import (
     AdminState,
+    record_consumer_failure,
     record_consumer_event,
     record_dependency_check,
     set_consumer_activity_age,
@@ -218,10 +219,10 @@ class FeedMLRuntime:
             await message.ack()
         except asyncio.CancelledError:
             raise
-        except Exception:
+        except Exception as exc:
             attempts = getattr(getattr(message, "metadata", None), "num_delivered", 1)
             logger.exception("Failed to process message subject=%s attempt=%s", subject, attempts)
-            record_consumer_event(subject, "failure")
+            record_consumer_failure(subject, exc)
             if attempts >= self.settings.nats_max_delivery_attempts:
                 await message.ack()
             else:

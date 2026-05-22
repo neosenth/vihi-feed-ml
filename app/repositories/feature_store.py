@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from typing import Dict, List, Optional, Sequence
@@ -782,12 +783,14 @@ class FeatureStoreRepository:
 
     async def set_event_content_resolution(
         self,
-        event_row_id: str,
+        event_row_id: str | uuid.UUID,
         occurred_at: datetime,
         *,
         content_id: Optional[str],
         unresolved_reason: Optional[str],
     ) -> None:
+        if not isinstance(event_row_id, uuid.UUID):
+            event_row_id = uuid.UUID(str(event_row_id))
         async with session_scope() as session:
             row = await session.get(
                 MLUserItemEvent,

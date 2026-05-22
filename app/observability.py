@@ -83,6 +83,11 @@ consumer_events_total = Counter(
     "Consumer outcomes by subject and outcome.",
     ["subject", "outcome"],
 )
+consumer_failures_total = Counter(
+    "feed_ml_consumer_failures_total",
+    "Consumer failures by subject and bounded exception class.",
+    ["subject", "error_class"],
+)
 pending_gig_reconcile = Gauge(
     "feed_ml_pending_gig_reconcile",
     "Pending gig-linked events waiting for content resolution.",
@@ -177,6 +182,14 @@ def record_consumer_event(subject: str, outcome: str) -> None:
     consumer_events_total.labels(
         subject=sanitize_label(subject),
         outcome=sanitize_label(outcome),
+    ).inc()
+
+
+def record_consumer_failure(subject: str, exc: BaseException) -> None:
+    record_consumer_event(subject, "failure")
+    consumer_failures_total.labels(
+        subject=sanitize_label(subject),
+        error_class=sanitize_label(exc.__class__.__name__),
     ).inc()
 
 
