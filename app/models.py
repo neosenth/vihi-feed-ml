@@ -250,7 +250,7 @@ class MLEmbeddingJob(Base):
 
     __tablename__ = "ml_embedding_jobs"
 
-    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    id = Column(PGUUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     job_type = Column(String(16), nullable=False)
     content_id = Column(String(64), nullable=True)
     user_id = Column(String(64), nullable=True)

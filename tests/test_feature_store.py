@@ -41,3 +41,15 @@ def test_user_item_event_row_id_matches_uuid_schema() -> None:
 
     assert MLUserItemEvent.__table__.c.event_row_id.default.is_callable is True
     assert MLUserItemEvent.__table__.c.event_row_id.default.arg.__name__ == "uuid4"
+
+
+def test_embedding_job_id_matches_uuid_schema() -> None:
+    from app.models import MLEmbeddingJob
+
+    column_type = MLEmbeddingJob.__table__.c.id.type
+
+    assert isinstance(column_type, PGUUID)
+    assert column_type.as_uuid is True
+
+    assert MLEmbeddingJob.__table__.c.id.default.is_callable is True
+    assert MLEmbeddingJob.__table__.c.id.default.arg.__name__ == "uuid4"
