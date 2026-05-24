@@ -12,6 +12,12 @@ from app.config import Settings
 from app.domain import GigMappingSnapshot
 
 
+def _localized_text(value) -> str:
+    if value is None:
+        return ""
+    return getattr(value, "display_text", "") or getattr(value, "source_text", "") or ""
+
+
 class GigClient:
     """Thin async client for gig enrichment."""
 
@@ -83,7 +89,7 @@ class GigClient:
                 "gig_id": gig.id or None,
                 "gig_type": gig_pb2.GigType.Name(gig.gig_type).lower().replace("gig_type_", "") if gig.gig_type else None,
                 "gig_status": gig_pb2.GigStatus.Name(gig.status).lower().replace("gig_status_", "") if gig.status else None,
-                "gig_title": gig.title or None,
+                "gig_title": _localized_text(getattr(gig, "title", None)) or None,
                 "gig_currency": gig.currency or None,
                 "gig_estimated_price": float(gig.estimated_price) if gig.estimated_price else None,
                 "gig_accepted_price": float(gig.accepted_price) if gig.accepted_price else None,

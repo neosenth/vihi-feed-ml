@@ -224,9 +224,30 @@ class FeedMLRuntime:
             logger.exception("Failed to process message subject=%s attempt=%s", subject, attempts)
             record_consumer_failure(subject, exc)
             if attempts >= self.settings.nats_max_delivery_attempts:
+                saved = await self._save_dead_letter(subject, message, exc, attempts)
+                if not saved:
+                    await message.nak(self.settings.nats_retry_delay_seconds)
+                    return
                 await message.ack()
             else:
                 await message.nak(self.settings.nats_retry_delay_seconds)
+
+    async def _save_dead_letter(self, subject: str, message: Msg, exc: BaseException, attempts: int) -> bool:
+        try:
+            async with session_scope() as session:
+                await self.repository.save_consumer_dead_letter(
+                    session,
+                    subject=subject,
+                    payload=message.data,
+                    payload_hash_value=payload_hash(message.data),
+                    error=exc,
+                    attempts=attempts,
+                )
+            return True
+        except Exception:
+            logger.exception("Failed to persist dead-letter message subject=%s", subject)
+            record_dependency_check("database", False)
+            return False
 
     def _touch_consumer_activity(self) -> None:
         self._last_consumer_activity_at = datetime.now(tz=UTC)

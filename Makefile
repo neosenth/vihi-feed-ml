@@ -1,7 +1,7 @@
 APP_NAME=vihi-feed-ml
 PYTHON=poetry run python
-PYTEST=poetry run pytest
-ALEMBIC=poetry run alembic
+PYTEST=poetry run python -m pytest
+ALEMBIC=poetry run python -m alembic
 DOCKER_IMAGE=cr.xsenth.com/neosenth/vihi-feed-ml
 DATABASE_URL?=postgresql://vihi:vihi123@localhost:5432/vihi_feed_db?sslmode=disable
 SDK_REPO=https://git.xsenth.com/neosenth/vihi-gen-python.git

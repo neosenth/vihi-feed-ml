@@ -13,10 +13,10 @@ from app.clients.gig_client import GigClient
 from app.config import Settings
 from app.database import create_readonly_engine, session_scope
 from app.domain import ContentSnapshot, NormalizedEvent
-from app.models import MLCandidateStat, MLItemFeature, MLUserItemEvent, MLUserProfile
+from app.models import MLCandidateStat, MLConsumerDeadLetter, MLItemFeature, MLUserItemEvent, MLUserProfile
 from app.repositories.feature_store import FeatureStoreRepository, utc_now
 from app.services.feature_updates import FeatureUpdateService
-from app.services.normalizer import NormalizedEnvelope, payload_hash
+from app.services.normalizer import EventNormalizer, NormalizedEnvelope, payload_hash
 
 
 logger = logging.getLogger(__name__)
@@ -41,6 +41,7 @@ class FeatureMaintenanceService:
         self.content_client = content_client
         self.gig_client = gig_client
         self.feature_updates = feature_updates
+        self.normalizer = EventNormalizer()
 
     async def bootstrap_content_catalog(self) -> None:
         job_name = "bootstrap-content-catalog"
@@ -413,6 +414,55 @@ class FeatureMaintenanceService:
         await self.bootstrap_recent_interactions(lookback_hours=self.settings.incremental_bootstrap_lookback_hours)
         await self.reconcile_pending_gig_mappings()
         await self.recompute_candidate_stats(days=7)
+
+    async def replay_dead_letters(self, *, limit: int = 100, subject: str | None = None) -> dict[str, int]:
+        """Replay pending consumer dead letters after a code or data fix."""
+
+        async with session_scope() as session:
+            rows = await self.repository.list_dead_letters(
+                session,
+                status="pending",
+                limit=limit,
+                subject=subject,
+            )
+            dead_letter_ids = [row.id for row in rows]
+
+        resolved = 0
+        failed = 0
+        malformed = 0
+        for dead_letter_id in dead_letter_ids:
+            async with session_scope() as session:
+                row = await session.get(MLConsumerDeadLetter, dead_letter_id, with_for_update=True)
+                if row is None or row.status != "pending":
+                    continue
+                self.repository.mark_dead_letter_replaying(row)
+                try:
+                    envelope = self.normalizer.normalize(
+                        subject=row.subject,
+                        payload=row.payload,
+                        published_at=None,
+                    )
+                    if envelope is None:
+                        self.repository.mark_dead_letter_resolved(row)
+                        malformed += 1
+                        continue
+                    enriched = await self.feature_updates.enrich_envelope(envelope)
+                    await self.feature_updates.apply_envelope(
+                        session,
+                        enriched,
+                        row.payload_hash,
+                    )
+                    self.repository.mark_dead_letter_resolved(row)
+                    resolved += 1
+                except (ValueError, UnicodeDecodeError) as exc:
+                    logger.warning("Dropping malformed dead letter id=%s error=%s", row.id, exc)
+                    self.repository.mark_dead_letter_resolved(row)
+                    malformed += 1
+                except Exception as exc:
+                    logger.exception("Dead-letter replay failed id=%s", row.id)
+                    self.repository.mark_dead_letter_failed(row, exc)
+                    failed += 1
+        return {"resolved": resolved, "failed": failed, "malformed": malformed}
 
     async def _apply_bootstrap_event(self, event: NormalizedEvent) -> None:
         async with session_scope() as session:

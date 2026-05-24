@@ -14,9 +14,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import Settings
 from app.database import AsyncSessionLocal, session_scope
 from app.domain import ContentSnapshot, GigMappingSnapshot, NormalizedEvent
+from app.model_defaults import (
+    normalize_candidate_stat_defaults,
+    normalize_item_feature_defaults,
+    normalize_user_profile_defaults,
+)
 from app.models import (
     ROLLING_WINDOWS,
     MLCandidateStat,
+    MLConsumerDeadLetter,
     MLEmbeddingJob,
     MLFollowEdge,
     MLGigContentMap,
@@ -45,6 +51,73 @@ class FeatureStoreRepository:
     async def ping(self) -> None:
         async with AsyncSessionLocal() as session:
             await session.execute(text("SELECT 1"))
+
+    async def save_consumer_dead_letter(
+        self,
+        session: AsyncSession,
+        *,
+        subject: str,
+        payload: bytes,
+        payload_hash_value: str,
+        error: BaseException,
+        attempts: int,
+    ) -> MLConsumerDeadLetter:
+        row = await session.scalar(
+            select(MLConsumerDeadLetter).where(MLConsumerDeadLetter.payload_hash == payload_hash_value)
+        )
+        now = utc_now()
+        if row is None:
+            row = MLConsumerDeadLetter(
+                subject=subject,
+                payload_hash=payload_hash_value,
+                payload=payload,
+            )
+            session.add(row)
+        row.subject = subject
+        row.error_class = error.__class__.__name__
+        row.error_message = str(error)[:4000] or row.error_class
+        row.attempts = max(int(attempts or 0), row.attempts or 0)
+        row.status = "pending"
+        row.updated_at = now
+        return row
+
+    async def list_dead_letters(
+        self,
+        session: AsyncSession,
+        *,
+        status: str = "pending",
+        limit: int = 100,
+        subject: str | None = None,
+    ) -> list[MLConsumerDeadLetter]:
+        filters = [MLConsumerDeadLetter.status == status]
+        if subject:
+            filters.append(MLConsumerDeadLetter.subject == subject)
+        result = await session.execute(
+            select(MLConsumerDeadLetter)
+            .where(and_(*filters))
+            .order_by(MLConsumerDeadLetter.created_at.asc())
+            .limit(max(limit, 0))
+            .with_for_update(skip_locked=True)
+        )
+        return list(result.scalars())
+
+    def mark_dead_letter_replaying(self, row: MLConsumerDeadLetter) -> None:
+        row.status = "replaying"
+        row.replay_count = (row.replay_count or 0) + 1
+        row.last_replayed_at = utc_now()
+
+    def mark_dead_letter_resolved(self, row: MLConsumerDeadLetter) -> None:
+        now = utc_now()
+        row.status = "resolved"
+        row.resolved_at = now
+        row.updated_at = now
+
+    def mark_dead_letter_failed(self, row: MLConsumerDeadLetter, error: BaseException) -> None:
+        now = utc_now()
+        row.status = "pending"
+        row.error_class = error.__class__.__name__
+        row.error_message = str(error)[:4000] or row.error_class
+        row.updated_at = now
 
     async def ensure_event_partition(self, session: AsyncSession, occurred_at: datetime) -> None:
         month_start = occurred_at.astimezone(UTC).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
@@ -117,6 +190,7 @@ class FeatureStoreRepository:
         if row is None:
             row = MLItemFeature(content_id=snapshot.content_id)
             session.add(row)
+        normalize_item_feature_defaults(row)
 
         row.creator_id = snapshot.creator_id
         row.content_type = snapshot.content_type
@@ -193,12 +267,14 @@ class FeatureStoreRepository:
         if row is None:
             row = MLUserProfile(user_id=user_id)
             session.add(row)
+        normalize_user_profile_defaults(row)
         return row
 
     async def bump_item_counters(self, session: AsyncSession, content_id: str, deltas: Dict[str, int]) -> Optional[MLItemFeature]:
         row = await session.get(MLItemFeature, content_id)
         if row is None:
             return None
+        normalize_item_feature_defaults(row)
         for field_name, delta in deltas.items():
             current = getattr(row, field_name, 0) or 0
             setattr(row, field_name, max(0, current + delta))
@@ -206,7 +282,8 @@ class FeatureStoreRepository:
 
     async def get_user_profile(self, user_id: str) -> Optional[MLUserProfile]:
         async with AsyncSessionLocal() as session:
-            return await session.get(MLUserProfile, user_id)
+            row = await session.get(MLUserProfile, user_id)
+            return normalize_user_profile_defaults(row) if row is not None else None
 
     async def get_user_profiles(self, user_ids: Sequence[str]) -> Dict[str, MLUserProfile]:
         if not user_ids:
@@ -215,7 +292,8 @@ class FeatureStoreRepository:
             result = await session.execute(
                 select(MLUserProfile).where(MLUserProfile.user_id.in_(list(user_ids)))
             )
-            return {row.user_id: row for row in result.scalars()}
+            rows = [normalize_user_profile_defaults(row) for row in result.scalars()]
+            return {row.user_id: row for row in rows}
 
     async def get_item_features(self, content_ids: Sequence[str]) -> Dict[str, MLItemFeature]:
         if not content_ids:
@@ -224,13 +302,15 @@ class FeatureStoreRepository:
             result = await session.execute(
                 select(MLItemFeature).where(MLItemFeature.content_id.in_(list(content_ids)))
             )
-            return {row.content_id: row for row in result.scalars()}
+            rows = [normalize_item_feature_defaults(row) for row in result.scalars()]
+            return {row.content_id: row for row in rows}
 
     async def get_item_feature(self, content_id: str) -> Optional[MLItemFeature]:
         if not content_id:
             return None
         async with AsyncSessionLocal() as session:
-            return await session.get(MLItemFeature, content_id)
+            row = await session.get(MLItemFeature, content_id)
+            return normalize_item_feature_defaults(row) if row is not None else None
 
     async def get_candidate_stats(self, content_ids: Sequence[str], window: str = "7d") -> Dict[str, MLCandidateStat]:
         if not content_ids:
@@ -244,7 +324,8 @@ class FeatureStoreRepository:
                     )
                 )
             )
-            return {row.content_id: row for row in result.scalars()}
+            rows = [normalize_candidate_stat_defaults(row) for row in result.scalars()]
+            return {row.content_id: row for row in rows}
 
     async def sync_reverse_affinity_indexes(
         self,
@@ -365,6 +446,7 @@ class FeatureStoreRepository:
         if row is None:
             row = MLCandidateStat(content_id=content_id, stats_window=window)
             session.add(row)
+        normalize_candidate_stat_defaults(row)
         for field_name, value in counts.items():
             setattr(row, field_name, max(0, value))
         row.window_start = window_start
@@ -380,6 +462,7 @@ class FeatureStoreRepository:
             if row is None:
                 row = MLCandidateStat(content_id=content_id, stats_window=window)
                 session.add(row)
+            normalize_candidate_stat_defaults(row)
             for field_name, delta in deltas.items():
                 current = getattr(row, field_name, 0) or 0
                 setattr(row, field_name, max(0, current + delta))

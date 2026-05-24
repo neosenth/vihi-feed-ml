@@ -19,6 +19,12 @@ def _ms_to_datetime(value_ms: int) -> datetime | None:
     return datetime.fromtimestamp(value_ms / 1000, tz=UTC)
 
 
+def _localized_text(value) -> str:
+    if value is None:
+        return ""
+    return getattr(value, "display_text", "") or getattr(value, "source_text", "") or ""
+
+
 class ContentClient:
     """Thin async client for content enrichment."""
 
@@ -50,7 +56,7 @@ class ContentClient:
                 content_type=content_pb2.ContentType.Name(item.content_type).lower().replace("content_type_", ""),
                 state=content_pb2.ContentState.Name(item.state).lower().replace("content_state_", ""),
                 visibility=content_pb2.ContentVisibility.Name(item.visibility).lower().replace("content_visibility_", ""),
-                caption=item.caption,
+                caption=_localized_text(getattr(item, "body", None)),
                 hashtags=list(item.hashtags),
                 mentions=list(item.mentions),
                 latitude=location.latitude if location else None,
@@ -62,7 +68,7 @@ class ContentClient:
                 hls_url=item.hero_media.hls_url or None,
                 thumbnail_url=item.hero_media.thumbnail_url or None,
                 gig_id=gig.gig_id or None if gig else None,
-                gig_title=gig.title or None if gig else None,
+                gig_title=_localized_text(getattr(gig, "title", None)) or None if gig else None,
                 gig_type=None,
                 gig_status=gig.gig_status or None if gig else None,
                 gig_currency=gig.currency or None if gig else None,

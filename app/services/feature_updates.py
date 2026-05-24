@@ -12,7 +12,14 @@ from app.clients.content_client import ContentClient
 from app.clients.gig_client import GigClient
 from app.config import Settings
 from app.domain import GigMappingSnapshot, NormalizedEvent
+from app.model_defaults import (
+    coalesce_float,
+    coalesce_int,
+    normalize_item_feature_defaults,
+    normalize_user_profile_defaults,
+)
 from app.models import MLItemFeature, MLUserProfile
+from app.observability import record_dependency_check
 from app.repositories.feature_store import FeatureStoreRepository
 from app.services.embedding import EmbeddingProvider
 from app.services.normalizer import NormalizedEnvelope
@@ -58,18 +65,19 @@ class FeatureUpdateService:
 
         event = envelope.event
         if event.content_id and envelope.content_snapshot is None:
-            hydrated = await self.content_client.batch_get_contents_by_ids([event.content_id])
-            envelope.content_snapshot = hydrated.get(event.content_id)
+            hydrated = await self._fetch_content_snapshots([event.content_id])
+            if hydrated is not None:
+                envelope.content_snapshot = hydrated.get(event.content_id)
         elif envelope.content_snapshot and event.content_id and self._content_snapshot_needs_hydration(envelope.content_snapshot):
-            hydrated = await self.content_client.batch_get_contents_by_ids([event.content_id])
-            if hydrated.get(event.content_id):
+            hydrated = await self._fetch_content_snapshots([event.content_id])
+            if hydrated is not None and hydrated.get(event.content_id):
                 envelope.content_snapshot = hydrated[event.content_id]
 
         if envelope.content_snapshot:
-            await self._hydrate_gig_fields(envelope.content_snapshot)
+            await self._try_hydrate_gig_fields(envelope.content_snapshot)
 
         if event.gig_id and (envelope.gig_mapping is None or not envelope.gig_mapping.content_id):
-            resolved = await self._resolve_gig_mapping(event.gig_id)
+            resolved = await self._try_resolve_gig_mapping(event.gig_id)
             if resolved:
                 envelope.gig_mapping = resolved
                 if not event.content_id:
@@ -161,8 +169,42 @@ class FeatureUpdateService:
         resolved = await self.gig_client.batch_get_gigs_by_gig_ids([gig_id])
         return resolved.get(gig_id)
 
+    async def _try_resolve_gig_mapping(self, gig_id: str) -> Optional[GigMappingSnapshot]:
+        try:
+            resolved = await self._resolve_gig_mapping(gig_id)
+            record_dependency_check("gig_service", True)
+            return resolved
+        except Exception as exc:
+            self._log_optional_enrichment_failure("gig_service", exc)
+            return None
+
+    async def _fetch_content_snapshots(self, content_ids: list[str]) -> Optional[Dict[str, object]]:
+        try:
+            snapshots = await self.content_client.batch_get_contents_by_ids(content_ids)
+            record_dependency_check("content_service", True)
+            return snapshots
+        except Exception as exc:
+            self._log_optional_enrichment_failure("content_service", exc)
+            return None
+
     def _content_snapshot_needs_hydration(self, snapshot) -> bool:
         return not snapshot.hashtags and not snapshot.mentions and snapshot.latitude is None and snapshot.gig_type is None
+
+    async def _try_hydrate_gig_fields(self, snapshot: MLItemFeature | GigMappingSnapshot | object) -> None:
+        try:
+            await self._hydrate_gig_fields(snapshot)
+            record_dependency_check("gig_service", True)
+        except Exception as exc:
+            self._log_optional_enrichment_failure("gig_service", exc)
+
+    def _log_optional_enrichment_failure(self, dependency: str, exc: BaseException) -> None:
+        record_dependency_check(dependency, False)
+        logger.warning(
+            "Optional feed-ml enrichment failed dependency=%s error_class=%s error=%s",
+            dependency,
+            exc.__class__.__name__,
+            exc,
+        )
 
     async def _hydrate_gig_fields(self, snapshot: MLItemFeature | GigMappingSnapshot | object) -> None:
         content_id = getattr(snapshot, "content_id", None)
@@ -203,6 +245,7 @@ class FeatureUpdateService:
         row = await session.get(MLItemFeature, event.content_id)
         if row is None:
             return None
+        normalize_item_feature_defaults(row)
 
         item_deltas = self._item_counter_deltas(event)
         for field_name, delta in item_deltas.items():
@@ -225,6 +268,7 @@ class FeatureUpdateService:
         if not event.user_id:
             return None
         profile = await self.repository.get_or_create_user_profile(session, event.user_id)
+        normalize_user_profile_defaults(profile)
         profile.last_active_at = event.occurred_at
 
         self._apply_profile_total_updates(profile, event)
@@ -263,6 +307,7 @@ class FeatureUpdateService:
             )
 
     def _apply_profile_total_updates(self, profile: MLUserProfile, event: NormalizedEvent) -> None:
+        normalize_user_profile_defaults(profile)
         if event.action_label == "view_counted":
             profile.total_views += 1
         elif event.action_label == "view_completed":
@@ -294,6 +339,9 @@ class FeatureUpdateService:
         item: Optional[MLItemFeature],
         event: NormalizedEvent,
     ) -> None:
+        normalize_user_profile_defaults(profile)
+        if item is not None:
+            normalize_item_feature_defaults(item)
         weight = self.affinity_weights.get(event.action_label)
         if weight is not None and item is not None:
             profile.creator_affinities = self._adjust_affinity_map(profile.creator_affinities, item.creator_id, weight)
@@ -309,12 +357,15 @@ class FeatureUpdateService:
                 )
 
     def _recompute_profile_tendencies(self, profile: MLUserProfile) -> None:
-        total_views = max(profile.total_views, 1)
-        profile.completion_tendency = profile.total_completions / total_views
-        profile.share_tendency = profile.total_shares / total_views
-        profile.bookmark_tendency = profile.total_bookmarks / total_views
+        normalize_user_profile_defaults(profile)
+        total_views = max(coalesce_int(profile.total_views), 1)
+        profile.completion_tendency = coalesce_int(profile.total_completions) / total_views
+        profile.share_tendency = coalesce_int(profile.total_shares) / total_views
+        profile.bookmark_tendency = coalesce_int(profile.total_bookmarks) / total_views
         profile.conversion_tendency = (
-            profile.total_quotes + profile.total_hires + profile.total_gig_completions
+            coalesce_int(profile.total_quotes)
+            + coalesce_int(profile.total_hires)
+            + coalesce_int(profile.total_gig_completions)
         ) / total_views
 
     def _item_counter_deltas(self, event: NormalizedEvent) -> Dict[str, int]:
@@ -363,15 +414,16 @@ class FeatureUpdateService:
         return mapping.get(event.action_label, {})
 
     def _recompute_item_scores(self, item: MLItemFeature) -> None:
-        views = max(item.total_view_count, 0)
-        view_completions = max(item.total_view_completion_count, 0)
-        likes = max(item.total_like_count, 0)
-        comments = max(item.total_comment_count, 0)
-        shares = max(item.total_share_count, 0)
-        bookmarks = max(item.total_bookmark_count, 0)
-        quotes = max(item.total_quote_count, 0)
-        hires = max(item.total_hire_count, 0)
-        gig_completions = max(item.total_gig_completion_count, 0)
+        normalize_item_feature_defaults(item)
+        views = coalesce_int(item.total_view_count)
+        view_completions = coalesce_int(item.total_view_completion_count)
+        likes = coalesce_int(item.total_like_count)
+        comments = coalesce_int(item.total_comment_count)
+        shares = coalesce_int(item.total_share_count)
+        bookmarks = coalesce_int(item.total_bookmark_count)
+        quotes = coalesce_int(item.total_quote_count)
+        hires = coalesce_int(item.total_hire_count)
+        gig_completions = coalesce_int(item.total_gig_completion_count)
 
         if views <= 0:
             item.quality_score = 0.0
@@ -391,7 +443,7 @@ class FeatureUpdateService:
         if not key:
             return dict(values or {})
         current = dict(values or {})
-        existing = float(current.get(key, 0.0))
+        existing = coalesce_float(current.get(key, 0.0))
         current[key] = round(existing * self.settings.affinity_decay + delta, 6)
         return current
 

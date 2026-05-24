@@ -338,6 +338,10 @@ async def run_command(args: argparse.Namespace) -> None:
     if args.command == "rebuild-item-features":
         await maintenance.rebuild_item_features(args.content_id)
         return
+    if args.command == "replay-dead-letters":
+        result = await maintenance.replay_dead_letters(limit=args.limit, subject=args.subject)
+        print(result)
+        return
     raise SystemExit(f"unknown command: {args.command}")
 
 
@@ -364,6 +368,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     rebuild_item = subparsers.add_parser("rebuild-item-features")
     rebuild_item.add_argument("--content-id", required=True)
+
+    dead_letters = subparsers.add_parser("replay-dead-letters")
+    dead_letters.add_argument("--limit", type=int, default=100)
+    dead_letters.add_argument("--subject", default=None)
     return parser
 
 

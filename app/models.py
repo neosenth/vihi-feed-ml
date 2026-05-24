@@ -217,6 +217,26 @@ class MLCandidateStat(Base):
     updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
 
 
+class MLConsumerDeadLetter(Base):
+    """Consumer messages that exhausted retries and need operator replay."""
+
+    __tablename__ = "ml_consumer_dead_letters"
+
+    id = Column(PGUUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    subject = Column(String(255), nullable=False)
+    payload_hash = Column(String(128), nullable=False)
+    payload = Column(LargeBinary, nullable=False)
+    error_class = Column(String(128), nullable=False)
+    error_message = Column(Text, nullable=False)
+    attempts = Column(Integer, nullable=False, default=0)
+    status = Column(String(16), nullable=False, default="pending")
+    replay_count = Column(Integer, nullable=False, default=0)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
+    last_replayed_at = Column(DateTime(timezone=True), nullable=True)
+    resolved_at = Column(DateTime(timezone=True), nullable=True)
+
+
 class MLFollowEdge(Base):
     """Active and historical follow graph edges."""
 
