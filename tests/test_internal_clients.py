@@ -79,7 +79,8 @@ class _ParsingContentStub:
         item.gig.currency = "INR"
         item.gig.estimated_price = 1000
         item.gig.quote_count = 2
-        item.created_at = 1779667200000
+        item.gig.urgency = gig_pb2.GIG_URGENCY_URGENT
+        item.created_at = 1779667200
         item.updated_at = 1779667300000
         return response
 
@@ -173,7 +174,11 @@ async def test_content_batch_response_parsing(monkeypatch) -> None:
     assert snapshot.hashtags == ["photo"]
     assert snapshot.gig_id == "gig-1"
     assert snapshot.gig_quote_count == 2
+    assert snapshot.gig_urgency == "urgent"
     assert snapshot.created_at is not None
+    assert snapshot.created_at.year == 2026
+    assert snapshot.updated_at is not None
+    assert snapshot.updated_at.year == 2026
 
 
 @pytest.mark.asyncio

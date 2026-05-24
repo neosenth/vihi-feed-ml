@@ -7,22 +7,34 @@ from typing import Dict, Iterable
 
 from content.v1 import content_pb2
 from content.v1.content_connect import InternalContentServiceClient
+from gig.v1 import gig_pb2
 
 from app.clients._internal import internal_service_headers
 from app.config import Settings
 from app.domain import ContentSnapshot
 
 
-def _ms_to_datetime(value_ms: int) -> datetime | None:
-    if value_ms <= 0:
+def _unix_to_datetime(value: int) -> datetime | None:
+    if value <= 0:
         return None
-    return datetime.fromtimestamp(value_ms / 1000, tz=UTC)
+    if value > 10_000_000_000:
+        value = value / 1000
+    return datetime.fromtimestamp(value, tz=UTC)
 
 
 def _localized_text(value) -> str:
     if value is None:
         return ""
     return getattr(value, "display_text", "") or getattr(value, "source_text", "") or ""
+
+
+def _gig_urgency_name(value: int | None) -> str | None:
+    if not value:
+        return None
+    try:
+        return gig_pb2.GigUrgency.Name(value).lower().replace("gig_urgency_", "")
+    except ValueError:
+        return None
 
 
 class ContentClient:
@@ -75,10 +87,10 @@ class ContentClient:
                 gig_estimated_price=float(gig.estimated_price) if gig and gig.estimated_price else None,
                 gig_accepted_price=float(gig.accepted_price) if gig and gig.accepted_price else None,
                 gig_quote_count=gig.quote_count if gig else 0,
-                gig_urgency=gig.urgency or None if gig else None,
-                created_at=_ms_to_datetime(item.created_at),
-                updated_at=_ms_to_datetime(item.updated_at),
-                archived_at=_ms_to_datetime(item.archived_at),
-                tombstoned_at=_ms_to_datetime(item.tombstoned_at),
+                gig_urgency=_gig_urgency_name(gig.urgency) if gig else None,
+                created_at=_unix_to_datetime(item.created_at),
+                updated_at=_unix_to_datetime(item.updated_at),
+                archived_at=_unix_to_datetime(item.archived_at),
+                tombstoned_at=_unix_to_datetime(item.tombstoned_at),
             )
         return items
