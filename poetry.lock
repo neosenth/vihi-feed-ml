@@ -1551,7 +1551,7 @@ standard = ["colorama (>=0.4) ; sys_platform == \"win32\"", "httptools (>=0.6.3)
 
 [[package]]
 name = "vihi-api"
-version = "0.0.166"
+version = "0.0.188"
 description = "Auto-generated ConnectRPC client for VIHI"
 optional = false
 python-versions = "^3.8"
@@ -1566,10 +1566,10 @@ protobuf = "^5.26.0"
 [package.source]
 type = "git"
 url = "https://git.xsenth.com/neosenth/vihi-gen-python.git"
-reference = "v0.0.166"
-resolved_reference = "ab9dd420f3ec33dc7507d2a2b00e387af651dc54"
+reference = "v0.0.188"
+resolved_reference = "e1bfdb4edb9b3027875da8ebbf84f9b5449ec5e8"
 
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.12,<4.0"
-content-hash = "86bb42a65cbe1f68ec8ed6e49ac5663fa8d20283e5fac0d068ae8115d3f9fcef"
+content-hash = "b467ede6933d37949bf3ba6d406c9f006ae297fa29c54691c9db459f1553283b"
