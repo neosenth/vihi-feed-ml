@@ -154,7 +154,7 @@ async def test_user_client_sends_internal_service_header(monkeypatch) -> None:
 
 
 def test_generated_sdk_import_version_smoke() -> None:
-    assert version("vihi-api") == "0.0.166"
+    assert version("vihi-api") == "0.0.188"
     assert "items" in content_pb2.BatchGetContentsByIdsResponse.DESCRIPTOR.fields_by_name
     assert "gigs" in gig_pb2.BatchGetGigsByContentIdsResponse.DESCRIPTOR.fields_by_name
 

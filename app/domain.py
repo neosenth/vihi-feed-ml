@@ -120,6 +120,13 @@ class NotificationRecipientRankingRequest:
     surface: str
     limit: int = 100
     exclude_user_ids: List[str] = field(default_factory=list)
+    # For the gig_nearby surface: caller-supplied, already radius-filtered
+    # candidate users to score. When set, the lane scores these instead of
+    # querying the follow graph / affinity indexes for candidates.
+    candidate_user_ids: List[str] = field(default_factory=list)
+    gig_latitude: Optional[float] = None
+    gig_longitude: Optional[float] = None
+    gig_radius_km: int = 0
 
 
 @dataclass(slots=True)
@@ -141,3 +148,7 @@ class NotificationRecipientRankingResponse:
     used_fallback_features: bool = False
     candidate_count: int = 0
     threshold_drops: int = 0
+    # True when the content item is not yet present/rankable in the feature
+    # store (publish->ingest race), so callers can retry rather than treat the
+    # empty result as "zero eligible recipients".
+    item_not_ingested: bool = False

@@ -87,12 +87,15 @@ class RecommendationService:
 
         item = await self.repository.get_item_feature(request.content_id)
         if item is None or not item.is_rankable:
+            # Signal the publish->ingest race so callers retry instead of
+            # treating the empty result as "zero eligible recipients".
             return NotificationRecipientRankingResponse(
                 recipients=[],
                 model_version=self.settings.model_version,
                 used_fallback_features=True,
                 candidate_count=0,
                 threshold_drops=0,
+                item_not_ingested=True,
             )
 
         candidate_stat_map = await self.repository.get_candidate_stats([request.content_id], window="7d")
@@ -111,6 +114,15 @@ class RecommendationService:
                 inactive_since=inactive_since,
             )
             seed_scores = {user_id: 1.0 for user_id in candidate_ids}
+        elif lane == "gig_nearby":
+            # Caller (feed-service) supplies the already radius-filtered nearby
+            # candidate set; ML only ranks/boosts by gig-type affinity here.
+            nearby_ids = [
+                user_id
+                for user_id in request.candidate_user_ids
+                if user_id and user_id not in exclusions
+            ][: self.settings.notification_gig_nearby_candidate_limit]
+            seed_scores = {user_id: 1.0 for user_id in nearby_ids}
         else:
             seed_scores = await self.repository.get_interest_recipient_seed_scores(
                 item=item,
@@ -125,16 +137,28 @@ class RecommendationService:
         recipients: List[ScoredNotificationRecipient] = []
         used_fallback_features = stat is None or item.embedding is None
         threshold_drops = 0
-        threshold = (
-            self.settings.notification_following_send_threshold
-            if lane == "following"
-            else self.settings.notification_interest_send_threshold
-        )
+        # The following and gig_nearby lanes are explicit opt-ins (followers /
+        # nearby users who set their gig radius), so they bypass the send
+        # threshold; only the interest lane is gated on score.
+        threshold = self.settings.notification_interest_send_threshold
+        threshold_bypass_lanes = {"following", "gig_nearby"}
+        fallback_score = self.settings.notification_following_fallback_score
 
         for user_id in candidate_ids:
             profile = profiles.get(user_id)
             if profile is None:
                 used_fallback_features = True
+                # Cold start: opted-in followers / nearby gig candidates with no
+                # ML profile yet must still be notified. Other lanes skip.
+                if lane in threshold_bypass_lanes:
+                    recipients.append(
+                        ScoredNotificationRecipient(
+                            user_id=user_id,
+                            score=fallback_score,
+                            lane=lane,
+                            score_breakdown={"total": fallback_score, "profile_fallback": 1.0},
+                        )
+                    )
                 continue
             score_info = self._score_notification_recipient(
                 lane=lane,
@@ -145,7 +169,7 @@ class RecommendationService:
             )
             used_fallback_features = used_fallback_features or score_info["used_fallback"]
             breakdown = score_info["breakdown"]
-            if breakdown["total"] < threshold:
+            if lane not in threshold_bypass_lanes and breakdown["total"] < threshold:
                 threshold_drops += 1
                 continue
             recipients.append(
@@ -378,9 +402,28 @@ class RecommendationService:
         normalized = (surface or "").strip().lower()
         if normalized.endswith("following"):
             return "following"
+        if normalized.endswith("gig_nearby"):
+            return "gig_nearby"
         return "interest"
 
     def _notification_surface_profile(self, lane: str, item: MLItemFeature) -> Dict[str, float]:
+        if lane == "gig_nearby":
+            # Nearby gig lane: candidates are already geo-qualified, so weight
+            # gig-type interaction affinity + conversion/urgency highest.
+            return {
+                "lane_prior": 0.20,
+                "creator_affinity": 0.04,
+                "hashtag_affinity": 0.04,
+                "gig_type_affinity": 0.22,
+                "similarity": 0.04,
+                "collaborative": 0.06,
+                "freshness": 0.12,
+                "engagement_tendency": 0.06,
+                "share_tendency": 0.02,
+                "conversion_tendency": 0.10,
+                "urgency": 0.10,
+                "local_preference": 0.0,
+            }
         if lane == "following":
             return {
                 "lane_prior": 0.12,

@@ -77,8 +77,16 @@ class Settings(BaseSettings):
     notification_active_user_cutoff_days: int = 30
     notification_following_candidate_limit: int = 500
     notification_interest_candidate_limit: int = 250
+    notification_gig_nearby_candidate_limit: int = 1000
     notification_following_send_threshold: float = 0.55
     notification_interest_send_threshold: float = 0.70
+    # Gig-nearby is an aggressive geo lane: nearby candidates are caller-supplied
+    # and already radius-filtered, so do not drop them on score.
+    notification_gig_nearby_send_threshold: float = 0.0
+    # Floor score for opted-in followers that have no ML profile yet (cold start),
+    # so new-post notifications still reach them. The following lane bypasses the
+    # send threshold entirely (followers explicitly subscribed to the creator).
+    notification_following_fallback_score: float = 0.50
     reverse_affinity_index_limit: int = 128
 
     # Scoring weights

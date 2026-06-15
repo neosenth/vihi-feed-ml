@@ -46,9 +46,15 @@ logger = logging.getLogger(__name__)
 class FeedMLHandler(FeedMLService):
     """Connect-RPC handler for ML recommendations."""
 
-    def __init__(self, recommender: RecommendationService, limiter: InFlightLimiter):
+    def __init__(
+        self,
+        recommender: RecommendationService,
+        limiter: InFlightLimiter,
+        maintenance: FeatureMaintenanceService,
+    ):
         self.recommender = recommender
         self.limiter = limiter
+        self.maintenance = maintenance
 
     async def get_recommendations(
         self,
@@ -191,11 +197,18 @@ class FeedMLHandler(FeedMLService):
                     surface=lane_name,
                     limit=request.limit or settings.notification_interest_candidate_limit,
                     exclude_user_ids=list(request.exclude_user_ids),
+                    candidate_user_ids=list(request.candidate_user_ids),
+                    gig_latitude=request.gig_latitude,
+                    gig_longitude=request.gig_longitude,
+                    gig_radius_km=request.gig_radius_km,
                 )
             )
             proto_response = feed_ml_pb2.RankNotificationRecipientsResponse(
                 model_version=response.model_version,
                 used_fallback_features=response.used_fallback_features,
+                item_not_ingested=response.item_not_ingested,
+                candidate_count=response.candidate_count,
+                threshold_drops=response.threshold_drops,
             )
             for item in response.recipients:
                 proto_item = proto_response.recipients.add()
@@ -203,6 +216,8 @@ class FeedMLHandler(FeedMLService):
                 proto_item.score = item.score
                 if item.lane == "following":
                     proto_item.lane = feed_pb2.NotificationRecipientLane.NOTIFICATION_RECIPIENT_LANE_FOLLOWING
+                elif item.lane == "gig_nearby":
+                    proto_item.lane = feed_pb2.NotificationRecipientLane.NOTIFICATION_RECIPIENT_LANE_GIG_NEARBY
                 else:
                     proto_item.lane = feed_pb2.NotificationRecipientLane.NOTIFICATION_RECIPIENT_LANE_INTEREST
             record_notification_recipient_ranking(
@@ -229,6 +244,34 @@ class FeedMLHandler(FeedMLService):
                 used_fallback_features=False,
             )
             raise ConnectError(Code.INTERNAL, "internal notification recipient ranking error")
+        finally:
+            if acquired:
+                self.limiter.release()
+
+    async def ensure_item_ingested(
+        self,
+        request: feed_ml_pb2.EnsureItemIngestedRequest,
+        ctx: RequestContext,
+    ) -> feed_ml_pb2.EnsureItemIngestedResponse:
+        if not request.content_id:
+            raise ConnectError(Code.INVALID_ARGUMENT, "content_id is required")
+        acquired = False
+        try:
+            if not self.limiter.try_acquire():
+                raise ConnectError(Code.RESOURCE_EXHAUSTED, "feed-ml overloaded")
+            acquired = True
+            ingested, is_rankable = await self.maintenance.ensure_item_ingested(
+                request.content_id, request.creator_id
+            )
+            return feed_ml_pb2.EnsureItemIngestedResponse(
+                ingested=ingested,
+                is_rankable=is_rankable,
+            )
+        except ConnectError:
+            raise
+        except Exception as exc:
+            logger.exception("ensure_item_ingested failed error_type=%s", exc.__class__.__name__)
+            raise ConnectError(Code.INTERNAL, "internal ensure item ingested error")
         finally:
             if acquired:
                 self.limiter.release()
@@ -279,6 +322,7 @@ def build_dependencies():
 async def run_server() -> None:
     deps = build_dependencies()
     recommender: RecommendationService = deps["recommender"]
+    maintenance: FeatureMaintenanceService = deps["maintenance"]
     runtime: FeedMLRuntime = deps["runtime"]
     admin_state = AdminState(
         require_database=True,
@@ -292,7 +336,7 @@ async def run_server() -> None:
     await recommender.initialize()
     await runtime.start()
     admin_state.set_started(True)
-    app = FeedMLServiceASGIApplication(FeedMLHandler(recommender, limiter))
+    app = FeedMLServiceASGIApplication(FeedMLHandler(recommender, limiter, maintenance))
     config = uvicorn.Config(
         app,
         host=settings.service_host,

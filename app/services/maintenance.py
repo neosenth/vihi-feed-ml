@@ -410,6 +410,30 @@ class FeatureMaintenanceService:
                 payload={"reason": "rebuild_item_features"},
             )
 
+    async def ensure_item_ingested(self, content_id: str, creator_id: str = "") -> tuple[bool, bool]:
+        """Ensure a content item exists as a rankable feature row before ranking.
+
+        Returns (ingested_now, is_rankable). Self-hydrates from content-service on
+        demand to remove the publish->ingest race for brand-new content (the
+        notification consumer and feed-ml consume content.published independently,
+        with no ordering guarantee).
+        """
+        content_id = (content_id or "").strip()
+        if not content_id:
+            return (False, False)
+        existing = await self.repository.get_item_feature(content_id)
+        if existing is not None and existing.is_rankable:
+            return (False, True)
+        snapshots = await self.content_client.batch_get_contents_by_ids([content_id])
+        snapshot = snapshots.get(content_id)
+        if not snapshot:
+            return (False, bool(existing is not None and existing.is_rankable))
+        await self.feature_updates._hydrate_gig_fields(snapshot)
+        async with session_scope() as session:
+            item = await self.repository.upsert_content_snapshot(session, snapshot)
+            is_rankable = bool(item.is_rankable)
+        return (True, is_rankable)
+
     async def nightly_integrity_sweep(self) -> None:
         await self.bootstrap_recent_interactions(lookback_hours=self.settings.incremental_bootstrap_lookback_hours)
         await self.reconcile_pending_gig_mappings()
