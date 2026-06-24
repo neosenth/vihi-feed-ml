@@ -5,7 +5,6 @@ from datetime import UTC, datetime
 import pytest
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
-from google.protobuf.message import DecodeError
 
 from app.config import settings
 from app.domain import ContentSnapshot, NormalizedEvent
@@ -23,14 +22,6 @@ class _FailingContentClient:
         raise ConnectError(Code.UNAVAILABLE, "content service unavailable")
 
 
-class _FailingGigClient:
-    async def batch_get_gig_fields_by_content_ids(self, _content_ids):
-        raise DecodeError("bad gig response")
-
-    async def batch_get_gigs_by_gig_ids(self, _gig_ids):
-        raise DecodeError("bad gig response")
-
-
 class _NoopEmbeddingProvider:
     pass
 
@@ -40,7 +31,6 @@ def _service() -> FeatureUpdateService:
         settings,
         _NoopRepository(),
         _FailingContentClient(),
-        _FailingGigClient(),
         _NoopEmbeddingProvider(),
     )
 
@@ -55,7 +45,6 @@ def _event(action_label: str, *, content_id: str | None = "content-1") -> Normal
         actor_id="user-1",
         creator_id=None,
         content_id=content_id,
-        gig_id=None,
         session_id="session-1",
         view_id="view-1",
         action_label=action_label,
@@ -75,13 +64,14 @@ async def test_optional_content_enrichment_failure_is_non_fatal() -> None:
 
 
 @pytest.mark.asyncio
-async def test_optional_gig_enrichment_failure_is_non_fatal() -> None:
+async def test_already_hydrated_snapshot_is_not_refetched() -> None:
     snapshot = ContentSnapshot(
         content_id="content-1",
         creator_id="creator-1",
         content_type="video_post",
         state="live",
         visibility="public",
+        hashtags=["tools"],
     )
     envelope = NormalizedEnvelope(event=_event("view_counted"), content_snapshot=snapshot)
 

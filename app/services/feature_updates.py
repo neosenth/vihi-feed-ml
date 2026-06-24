@@ -9,9 +9,8 @@ from typing import Dict, Optional
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clients.content_client import ContentClient
-from app.clients.gig_client import GigClient
 from app.config import Settings
-from app.domain import GigMappingSnapshot, NormalizedEvent
+from app.domain import NormalizedEvent
 from app.model_defaults import (
     coalesce_float,
     coalesce_int,
@@ -35,13 +34,11 @@ class FeatureUpdateService:
         settings: Settings,
         repository: FeatureStoreRepository,
         content_client: ContentClient,
-        gig_client: GigClient,
         embedding_provider: EmbeddingProvider,
     ):
         self.settings = settings
         self.repository = repository
         self.content_client = content_client
-        self.gig_client = gig_client
         self.embedding_provider = embedding_provider
         self.affinity_weights = {
             "view_completed": settings.affinity_weight_view_completed,
@@ -54,14 +51,10 @@ class FeatureUpdateService:
             "behavior_replay": settings.affinity_weight_behavior_replay,
             "behavior_loop": settings.affinity_weight_behavior_loop,
             "behavior_skip": settings.affinity_weight_behavior_skip,
-            "gig_quote_placed": settings.affinity_weight_gig_quote_placed,
-            "gig_quote_accepted": settings.affinity_weight_gig_quote_accepted,
-            "gig_hired": settings.affinity_weight_gig_hired,
-            "gig_completed": settings.affinity_weight_gig_completed,
         }
 
     async def enrich_envelope(self, envelope: NormalizedEnvelope) -> NormalizedEnvelope:
-        """Fill snapshot and gig mapping gaps before applying the event."""
+        """Fill content snapshot gaps before applying the event."""
 
         event = envelope.event
         if event.content_id and envelope.content_snapshot is None:
@@ -73,26 +66,6 @@ class FeatureUpdateService:
             if hydrated is not None and hydrated.get(event.content_id):
                 envelope.content_snapshot = hydrated[event.content_id]
 
-        if envelope.content_snapshot:
-            await self._try_hydrate_gig_fields(envelope.content_snapshot)
-
-        if event.gig_id and (envelope.gig_mapping is None or not envelope.gig_mapping.content_id):
-            resolved = await self._try_resolve_gig_mapping(event.gig_id)
-            if resolved:
-                envelope.gig_mapping = resolved
-                if not event.content_id:
-                    event.content_id = resolved.content_id
-                    event.unresolved_reason = None if resolved.content_id else event.unresolved_reason
-
-        if envelope.content_snapshot and envelope.content_snapshot.gig_id and envelope.gig_mapping is None:
-            envelope.gig_mapping = GigMappingSnapshot(
-                gig_id=envelope.content_snapshot.gig_id,
-                content_id=envelope.content_snapshot.content_id,
-                client_id=envelope.content_snapshot.creator_id,
-                hired_user_id=None,
-                latest_status=envelope.content_snapshot.gig_status,
-                creator_id=envelope.content_snapshot.creator_id,
-            )
         return envelope
 
     async def apply_envelope(
@@ -107,9 +80,6 @@ class FeatureUpdateService:
         is_new = await self.repository.append_normalized_event(session, event, raw_payload_hash)
         if not is_new:
             return False
-
-        if envelope.gig_mapping and envelope.gig_mapping.gig_id:
-            await self.repository.update_gig_mapping(session, envelope.gig_mapping)
 
         if envelope.content_snapshot and envelope.content_snapshot.content_id:
             item = await self.repository.upsert_content_snapshot(session, envelope.content_snapshot)
@@ -155,29 +125,6 @@ class FeatureUpdateService:
 
         return True
 
-    async def _resolve_gig_mapping(self, gig_id: str) -> Optional[GigMappingSnapshot]:
-        stored = await self.repository.get_gig_mapping(gig_id)
-        if stored and stored.content_id:
-            return GigMappingSnapshot(
-                gig_id=stored.gig_id,
-                content_id=stored.content_id,
-                client_id=stored.client_id,
-                hired_user_id=stored.hired_user_id,
-                latest_status=stored.latest_status,
-                creator_id=stored.creator_id,
-            )
-        resolved = await self.gig_client.batch_get_gigs_by_gig_ids([gig_id])
-        return resolved.get(gig_id)
-
-    async def _try_resolve_gig_mapping(self, gig_id: str) -> Optional[GigMappingSnapshot]:
-        try:
-            resolved = await self._resolve_gig_mapping(gig_id)
-            record_dependency_check("gig_service", True)
-            return resolved
-        except Exception as exc:
-            self._log_optional_enrichment_failure("gig_service", exc)
-            return None
-
     async def _fetch_content_snapshots(self, content_ids: list[str]) -> Optional[Dict[str, object]]:
         try:
             snapshots = await self.content_client.batch_get_contents_by_ids(content_ids)
@@ -188,14 +135,7 @@ class FeatureUpdateService:
             return None
 
     def _content_snapshot_needs_hydration(self, snapshot) -> bool:
-        return not snapshot.hashtags and not snapshot.mentions and snapshot.latitude is None and snapshot.gig_type is None
-
-    async def _try_hydrate_gig_fields(self, snapshot: MLItemFeature | GigMappingSnapshot | object) -> None:
-        try:
-            await self._hydrate_gig_fields(snapshot)
-            record_dependency_check("gig_service", True)
-        except Exception as exc:
-            self._log_optional_enrichment_failure("gig_service", exc)
+        return not snapshot.hashtags and not snapshot.mentions and snapshot.latitude is None
 
     def _log_optional_enrichment_failure(self, dependency: str, exc: BaseException) -> None:
         record_dependency_check(dependency, False)
@@ -205,39 +145,6 @@ class FeatureUpdateService:
             exc.__class__.__name__,
             exc,
         )
-
-    async def _hydrate_gig_fields(self, snapshot: MLItemFeature | GigMappingSnapshot | object) -> None:
-        content_id = getattr(snapshot, "content_id", None)
-        if not content_id:
-            return
-        gig_fields = await self.gig_client.batch_get_gig_fields_by_content_ids([content_id])
-        fields = gig_fields.get(content_id)
-        if not fields:
-            return
-        if getattr(snapshot, "gig_id", None) is None:
-            setattr(snapshot, "gig_id", fields.get("gig_id"))
-        if getattr(snapshot, "gig_type", None) is None:
-            setattr(snapshot, "gig_type", fields.get("gig_type"))
-        if getattr(snapshot, "gig_status", None) is None:
-            setattr(snapshot, "gig_status", fields.get("gig_status"))
-        if getattr(snapshot, "gig_title", None) in {None, ""}:
-            setattr(snapshot, "gig_title", fields.get("gig_title"))
-        if getattr(snapshot, "gig_currency", None) in {None, ""}:
-            setattr(snapshot, "gig_currency", fields.get("gig_currency"))
-        if getattr(snapshot, "gig_estimated_price", None) is None:
-            setattr(snapshot, "gig_estimated_price", fields.get("gig_estimated_price"))
-        if getattr(snapshot, "gig_accepted_price", None) is None:
-            setattr(snapshot, "gig_accepted_price", fields.get("gig_accepted_price"))
-        if not getattr(snapshot, "gig_quote_count", 0):
-            setattr(snapshot, "gig_quote_count", fields.get("gig_quote_count", 0))
-        if getattr(snapshot, "gig_urgency", None) in {None, ""}:
-            setattr(snapshot, "gig_urgency", fields.get("gig_urgency"))
-        if getattr(snapshot, "location_name", None) in {None, ""}:
-            setattr(snapshot, "location_name", fields.get("location_name"))
-        if getattr(snapshot, "latitude", None) is None:
-            setattr(snapshot, "latitude", fields.get("latitude"))
-        if getattr(snapshot, "longitude", None) is None:
-            setattr(snapshot, "longitude", fields.get("longitude"))
 
     async def _apply_item_updates(self, session: AsyncSession, event: NormalizedEvent) -> Optional[MLItemFeature]:
         if not event.content_id:
@@ -326,12 +233,6 @@ class FeatureUpdateService:
             profile.total_bookmarks += 1
         elif event.action_label == "behavior_skip":
             profile.total_skips += 1
-        elif event.action_label == "gig_quote_placed":
-            profile.total_quotes += 1
-        elif event.action_label == "gig_hired":
-            profile.total_hires += 1
-        elif event.action_label == "gig_completed":
-            profile.total_gig_completions += 1
 
     def _apply_profile_affinity_updates(
         self,
@@ -347,8 +248,6 @@ class FeatureUpdateService:
             profile.creator_affinities = self._adjust_affinity_map(profile.creator_affinities, item.creator_id, weight)
             for tag in item.hashtags or []:
                 profile.hashtag_affinities = self._adjust_affinity_map(profile.hashtag_affinities, tag, weight)
-            if item.gig_type:
-                profile.gig_type_affinities = self._adjust_affinity_map(profile.gig_type_affinities, item.gig_type, weight)
             if item.latitude is not None and item.longitude is not None:
                 profile.local_preference_hints = self._adjust_affinity_map(
                     profile.local_preference_hints,
@@ -365,7 +264,6 @@ class FeatureUpdateService:
         profile.conversion_tendency = (
             coalesce_int(profile.total_quotes)
             + coalesce_int(profile.total_hires)
-            + coalesce_int(profile.total_gig_completions)
         ) / total_views
 
     def _item_counter_deltas(self, event: NormalizedEvent) -> Dict[str, int]:
@@ -382,9 +280,6 @@ class FeatureUpdateService:
             "behavior_skip": {"total_skip_count": 1},
             "behavior_replay": {"total_replay_count": 1},
             "behavior_loop": {"total_loop_count": 1},
-            "gig_quote_placed": {"total_quote_count": 1},
-            "gig_hired": {"total_hire_count": 1},
-            "gig_completed": {"total_gig_completion_count": 1},
         }
         return mapping.get(event.action_label, {})
 
@@ -407,9 +302,6 @@ class FeatureUpdateService:
             "like_removed": {"like_count": -1},
             "comment_created": {"comment_count": 1},
             "comment_deleted": {"comment_count": -1},
-            "gig_quote_placed": {"quote_count": 1},
-            "gig_hired": {"hire_count": 1},
-            "gig_completed": {"completion_conversion_count": 1},
         }
         return mapping.get(event.action_label, {})
 
@@ -423,7 +315,6 @@ class FeatureUpdateService:
         bookmarks = coalesce_int(item.total_bookmark_count)
         quotes = coalesce_int(item.total_quote_count)
         hires = coalesce_int(item.total_hire_count)
-        gig_completions = coalesce_int(item.total_gig_completion_count)
 
         if views <= 0:
             item.quality_score = 0.0
@@ -432,7 +323,7 @@ class FeatureUpdateService:
 
         engagement_rate = (likes + comments * 2 + shares * 3 + bookmarks * 2) / views
         completion_rate = view_completions / views
-        conversion_rate = (quotes + hires * 3 + gig_completions * 5) / views
+        conversion_rate = (quotes + hires * 3) / views
         normalized_engagement = min(engagement_rate / self.settings.max_engagement_rate, 1.0)
         normalized_conversion = min(conversion_rate / self.settings.max_conversion_rate, 1.0)
 
@@ -453,8 +344,4 @@ class FeatureUpdateService:
             "like_added",
             "bookmark_added",
             "share_created",
-            "gig_quote_placed",
-            "gig_quote_accepted",
-            "gig_hired",
-            "gig_completed",
         }

@@ -18,14 +18,12 @@ class FakeRepository:
             user_id="user-1",
             creator_affinities={"creator-1": 8.0},
             hashtag_affinities={"#tools": 5.0},
-            gig_type_affinities={"onsite": 6.0},
         )
         self.profile.embedding = [1.0] + [0.0] * 383
         self.follower_profile = MLUserProfile(
             user_id="user-following",
             creator_affinities={"creator-1": 9.0},
             hashtag_affinities={"#tools": 6.0},
-            gig_type_affinities={"onsite": 7.0},
             completion_tendency=0.8,
             share_tendency=0.3,
             bookmark_tendency=0.4,
@@ -37,7 +35,6 @@ class FakeRepository:
             user_id="user-interest",
             creator_affinities={"creator-1": 6.0},
             hashtag_affinities={"#tools": 9.0},
-            gig_type_affinities={"onsite": 5.0},
             completion_tendency=0.6,
             share_tendency=0.2,
             bookmark_tendency=0.5,
@@ -49,7 +46,6 @@ class FakeRepository:
             user_id="user-low-interest",
             creator_affinities={"creator-9": 1.0},
             hashtag_affinities={"#other": 1.0},
-            gig_type_affinities={},
             completion_tendency=0.1,
             share_tendency=0.0,
             bookmark_tendency=0.0,
@@ -68,8 +64,6 @@ class FakeRepository:
             is_rankable=True,
             quality_score=0.7,
             conversion_score=0.5,
-            gig_type="onsite",
-            gig_urgency="urgent",
             published_at=published_at,
         )
         near_item.embedding = [1.0] + [0.0] * 383
@@ -168,7 +162,6 @@ async def test_recommender_uses_feature_store_and_returns_model_metadata() -> No
     assert response.contents[0].score > response.contents[1].score
     assert "location" in response.contents[0].score_breakdown
     assert "total" in response.contents[0].score_breakdown
-    assert "urgency" in response.contents[0].score_breakdown
 
 
 @pytest.mark.asyncio
@@ -187,32 +180,6 @@ async def test_recommender_treats_candidate_content_ids_as_strict_rerank_set() -
 
     assert [item.content_id for item in response.contents] == ["content-2"]
     assert repository.recent_candidate_calls == 0
-
-
-@pytest.mark.asyncio
-async def test_discover_gigs_surface_prefers_conversion_signals() -> None:
-    repository = FakeRepository()
-    repository.profile.creator_affinities = {}
-    repository.profile.hashtag_affinities = {}
-    repository.profile.gig_type_affinities = {}
-    repository.items["content-2"].gig_id = "gig-2"
-    repository.items["content-2"].gig_type = "remote"
-    repository.items["content-2"].gig_urgency = "urgent"
-    repository.stats["content-2"].conversion_score = 0.95
-    repository.stats["content-2"].quality_score = 0.8
-    repository.stats["content-2"].engagement_score = 0.4
-
-    recommender = RecommendationService(settings, repository)
-    response = await recommender.get_recommendations(
-        RecommendationRequest(
-            user_id="user-1",
-            limit=2,
-            candidate_content_ids=["content-1", "content-2"],
-            surface="discover_home_gigs",
-        )
-    )
-
-    assert [item.content_id for item in response.contents][:1] == ["content-2"]
 
 
 @pytest.mark.asyncio

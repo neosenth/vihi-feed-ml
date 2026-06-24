@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from hashlib import sha256
 from typing import Any, Dict, Optional
 
-from app.domain import ContentSnapshot, GigMappingSnapshot, NormalizedEvent
+from app.domain import ContentSnapshot, NormalizedEvent
 
 
 def _parse_datetime(value: Any) -> Optional[datetime]:
@@ -55,7 +55,6 @@ class NormalizedEnvelope:
 
     event: NormalizedEvent
     content_snapshot: Optional[ContentSnapshot] = None
-    gig_mapping: Optional[GigMappingSnapshot] = None
 
 
 class EventNormalizer:
@@ -68,8 +67,6 @@ class EventNormalizer:
         payload: bytes,
         published_at: Optional[datetime],
     ) -> Optional[NormalizedEnvelope]:
-        if subject.endswith("gig.events.v1"):
-            return self._normalize_gig(subject=subject, payload=payload, published_at=published_at)
         return self._normalize_cloudevent(subject=subject, payload=payload, published_at=published_at)
 
     def _normalize_cloudevent(
@@ -166,7 +163,6 @@ class EventNormalizer:
                 actor_id=actor_id,
                 creator_id=None,
                 content_id=content_id,
-                gig_id=None,
                 session_id=data.get("session_id"),
                 view_id=data.get("view_id"),
                 action_label=action_label,
@@ -189,7 +185,6 @@ class EventNormalizer:
             "content.archived": "content_archived",
             "content.tombstoned": "content_tombstoned",
             "content.hero_media_changed": "content_hero_media_changed",
-            "content.gig_extension_updated": "content_gig_extension_updated",
         }.get(event_type)
         if action_label is None:
             return None
@@ -201,21 +196,11 @@ class EventNormalizer:
             state=str(data.get("state") or ""),
             visibility=str(data.get("visibility") or ""),
             caption=str(data.get("caption") or ""),
-            gig_id=data.get("gig_id"),
-            gig_status=data.get("gig_status"),
             hero_media_asset_id=data.get("hero_media_asset_id"),
             hls_url=data.get("hls_url"),
             thumbnail_url=data.get("thumbnail_url"),
             updated_at=_parse_datetime(data.get("updated_at_unix_ms") / 1000 if data.get("updated_at_unix_ms") else None),
         )
-        mapping = GigMappingSnapshot(
-            gig_id=snapshot.gig_id or "",
-            content_id=snapshot.content_id or None,
-            client_id=snapshot.creator_id or None,
-            hired_user_id=None,
-            latest_status=snapshot.gig_status,
-            creator_id=snapshot.creator_id or None,
-        ) if snapshot.gig_id else None
 
         return NormalizedEnvelope(
             event=NormalizedEvent(
@@ -227,7 +212,6 @@ class EventNormalizer:
                 actor_id=snapshot.creator_id,
                 creator_id=snapshot.creator_id,
                 content_id=snapshot.content_id,
-                gig_id=snapshot.gig_id,
                 session_id=None,
                 view_id=None,
                 action_label=action_label,
@@ -238,12 +222,10 @@ class EventNormalizer:
                         "state": snapshot.state,
                         "visibility": snapshot.visibility,
                         "processing_status": data.get("processing_status"),
-                        "gig_status": snapshot.gig_status,
                     }
                 ),
             ),
             content_snapshot=snapshot,
-            gig_mapping=mapping,
         )
 
     def _normalize_user(
@@ -271,90 +253,10 @@ class EventNormalizer:
                 actor_id=data.get("follower_id") or data.get("user_id"),
                 creator_id=data.get("following_id"),
                 content_id=None,
-                gig_id=None,
                 session_id=None,
                 view_id=None,
                 action_label=action_label,
                 action_value=1.0,
                 metadata=_to_str_map(data),
             )
-        )
-
-    def _normalize_gig(
-        self,
-        *,
-        subject: str,
-        payload: bytes,
-        published_at: Optional[datetime],
-    ) -> Optional[NormalizedEnvelope]:
-        data = json.loads(payload.decode("utf-8"))
-        raw_event_type = str(data.get("event") or "").strip()
-        if not raw_event_type:
-            return None
-        action_label = {
-            "gig.created": "gig_created",
-            "gig.updated": "gig_updated",
-            "gig.quote.placed": "gig_quote_placed",
-            "gig.quote.withdrawn": "gig_quote_withdrawn",
-            "gig.quote.accepted": "gig_quote_accepted",
-            "gig.quote.rejected": "gig_quote_rejected",
-            "gig.hired": "gig_hired",
-            "gig.completed": "gig_completed",
-            "gig.cancelled": "gig_cancelled",
-        }.get(raw_event_type)
-        if action_label is None:
-            return None
-
-        actor_id: Optional[str]
-        if raw_event_type in {"gig.quote.placed", "gig.quote.withdrawn"}:
-            actor_id = data.get("quoter_id")
-        elif raw_event_type in {"gig.created", "gig.updated", "gig.cancelled", "gig.quote.accepted", "gig.hired"}:
-            actor_id = data.get("client_id")
-        elif raw_event_type == "gig.completed":
-            actor_id = data.get("hired_user_id") or data.get("client_id")
-        else:
-            actor_id = data.get("client_id")
-
-        occurred_at = published_at or datetime.now(tz=UTC)
-        metadata = _to_str_map(
-            {
-                "quote_id": data.get("quote_id"),
-                "conversation_id": data.get("conversation_id"),
-                "amount": data.get("amount"),
-                "quota_refunded": data.get("quota_refunded"),
-                "cancelled_by": data.get("cancelled_by"),
-                "rejected_quoter_ids": data.get("rejected_quoter_ids"),
-            }
-        )
-        mapping = GigMappingSnapshot(
-            gig_id=str(data.get("gig_id") or ""),
-            content_id=data.get("content_id"),
-            client_id=data.get("client_id"),
-            hired_user_id=data.get("hired_user_id"),
-            latest_status=raw_event_type.removeprefix("gig."),
-            creator_id=data.get("client_id"),
-        )
-        unresolved_reason = None
-        if not mapping.content_id:
-            unresolved_reason = "missing_content_id"
-
-        return NormalizedEnvelope(
-            event=NormalizedEvent(
-                source_subject=subject,
-                source_event_id=str(data.get("event_id") or f"{mapping.gig_id}:{raw_event_type}"),
-                source_event_type=raw_event_type,
-                occurred_at=occurred_at,
-                user_id=actor_id,
-                actor_id=actor_id,
-                creator_id=data.get("client_id"),
-                content_id=data.get("content_id"),
-                gig_id=mapping.gig_id,
-                session_id=None,
-                view_id=None,
-                action_label=action_label,
-                action_value=1.0,
-                metadata=metadata,
-                unresolved_reason=unresolved_reason,
-            ),
-            gig_mapping=mapping if mapping.gig_id else None,
         )

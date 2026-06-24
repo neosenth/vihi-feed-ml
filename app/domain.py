@@ -19,7 +19,6 @@ class NormalizedEvent:
     actor_id: Optional[str]
     creator_id: Optional[str]
     content_id: Optional[str]
-    gig_id: Optional[str]
     session_id: Optional[str]
     view_id: Optional[str]
     action_label: str
@@ -48,31 +47,10 @@ class ContentSnapshot:
     hero_media_asset_id: Optional[str] = None
     hls_url: Optional[str] = None
     thumbnail_url: Optional[str] = None
-    gig_id: Optional[str] = None
-    gig_title: Optional[str] = None
-    gig_type: Optional[str] = None
-    gig_status: Optional[str] = None
-    gig_currency: Optional[str] = None
-    gig_estimated_price: Optional[float] = None
-    gig_accepted_price: Optional[float] = None
-    gig_quote_count: int = 0
-    gig_urgency: Optional[str] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
     archived_at: Optional[datetime] = None
     tombstoned_at: Optional[datetime] = None
-
-
-@dataclass(slots=True)
-class GigMappingSnapshot:
-    """Gig-to-content linkage resolved from internal RPCs or bootstrap jobs."""
-
-    gig_id: str
-    content_id: Optional[str]
-    client_id: Optional[str]
-    hired_user_id: Optional[str]
-    latest_status: Optional[str]
-    creator_id: Optional[str] = None
 
 
 @dataclass(slots=True)
@@ -98,8 +76,6 @@ class RecommendationRequest:
     candidate_content_ids: List[str] = field(default_factory=list)
     include_score_breakdown: bool = False
     request_id: str = ""
-    show_only_nearby_gigs: bool = False
-    gig_radius_km: int = 0
 
 
 @dataclass(slots=True)
@@ -120,13 +96,6 @@ class NotificationRecipientRankingRequest:
     surface: str
     limit: int = 100
     exclude_user_ids: List[str] = field(default_factory=list)
-    # For the gig_nearby surface: caller-supplied, already radius-filtered
-    # candidate users to score. When set, the lane scores these instead of
-    # querying the follow graph / affinity indexes for candidates.
-    candidate_user_ids: List[str] = field(default_factory=list)
-    gig_latitude: Optional[float] = None
-    gig_longitude: Optional[float] = None
-    gig_radius_km: int = 0
 
 
 @dataclass(slots=True)

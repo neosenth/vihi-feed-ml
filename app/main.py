@@ -16,7 +16,6 @@ from feed.v1 import feed_ml_pb2, feed_pb2
 from feed.v1.feed_ml_connect import FeedMLService, FeedMLServiceASGIApplication
 
 from app.clients.content_client import ContentClient
-from app.clients.gig_client import GigClient
 from app.clients.user_client import UserClient
 from app.config import settings
 from app.domain import NotificationRecipientRankingRequest, RecommendationRequest
@@ -96,11 +95,6 @@ class FeedMLHandler(FeedMLService):
                 viewer_lng = request.viewer_location.longitude
 
             feed_type_name = feed_pb2.FeedType.Name(request.feed_type).lower().replace("feed_type_", "")
-            show_only_nearby_gigs = False
-            gig_radius_km = 0
-            if request.HasField("discovery_policy"):
-                show_only_nearby_gigs = request.discovery_policy.show_only_nearby_gigs
-                gig_radius_km = request.discovery_policy.gig_radius_km
 
             response = await self.recommender.get_recommendations(
                 RecommendationRequest(
@@ -114,8 +108,6 @@ class FeedMLHandler(FeedMLService):
                     candidate_content_ids=list(request.candidate_content_ids),
                     include_score_breakdown=request.include_score_breakdown,
                     request_id=request.request_id,
-                    show_only_nearby_gigs=show_only_nearby_gigs,
-                    gig_radius_km=gig_radius_km,
                 )
             )
 
@@ -197,10 +189,6 @@ class FeedMLHandler(FeedMLService):
                     surface=lane_name,
                     limit=request.limit or settings.notification_interest_candidate_limit,
                     exclude_user_ids=list(request.exclude_user_ids),
-                    candidate_user_ids=list(request.candidate_user_ids),
-                    gig_latitude=request.gig_latitude,
-                    gig_longitude=request.gig_longitude,
-                    gig_radius_km=request.gig_radius_km,
                 )
             )
             proto_response = feed_ml_pb2.RankNotificationRecipientsResponse(
@@ -216,8 +204,6 @@ class FeedMLHandler(FeedMLService):
                 proto_item.score = item.score
                 if item.lane == "following":
                     proto_item.lane = feed_pb2.NotificationRecipientLane.NOTIFICATION_RECIPIENT_LANE_FOLLOWING
-                elif item.lane == "gig_nearby":
-                    proto_item.lane = feed_pb2.NotificationRecipientLane.NOTIFICATION_RECIPIENT_LANE_GIG_NEARBY
                 else:
                     proto_item.lane = feed_pb2.NotificationRecipientLane.NOTIFICATION_RECIPIENT_LANE_INTEREST
             record_notification_recipient_ranking(
@@ -280,21 +266,18 @@ class FeedMLHandler(FeedMLService):
 def build_dependencies():
     repository = FeatureStoreRepository(settings)
     content_client = ContentClient(settings)
-    gig_client = GigClient(settings)
     user_client = UserClient(settings)
     embedding_provider = HashingSVDProvider(settings)
     feature_updates = FeatureUpdateService(
         settings=settings,
         repository=repository,
         content_client=content_client,
-        gig_client=gig_client,
         embedding_provider=embedding_provider,
     )
     maintenance = FeatureMaintenanceService(
         settings=settings,
         repository=repository,
         content_client=content_client,
-        gig_client=gig_client,
         feature_updates=feature_updates,
     )
     recommender = RecommendationService(settings, repository)
@@ -309,7 +292,6 @@ def build_dependencies():
     return {
         "repository": repository,
         "content_client": content_client,
-        "gig_client": gig_client,
         "user_client": user_client,
         "embedding_provider": embedding_provider,
         "feature_updates": feature_updates,
@@ -370,9 +352,6 @@ async def run_command(args: argparse.Namespace) -> None:
             lookback_days=args.lookback_days,
         )
         return
-    if args.command == "reconcile-pending-gig-mappings":
-        await maintenance.reconcile_pending_gig_mappings(limit=args.limit)
-        return
     if args.command == "recompute-candidate-stats":
         await maintenance.recompute_candidate_stats(days=args.days)
         return
@@ -400,9 +379,6 @@ def build_parser() -> argparse.ArgumentParser:
     interactions = subparsers.add_parser("bootstrap-recent-interactions")
     interactions.add_argument("--lookback-hours", type=int, default=None)
     interactions.add_argument("--lookback-days", type=int, default=None)
-
-    reconcile = subparsers.add_parser("reconcile-pending-gig-mappings")
-    reconcile.add_argument("--limit", type=int, default=200)
 
     recompute = subparsers.add_parser("recompute-candidate-stats")
     recompute.add_argument("--days", type=int, default=None)

@@ -56,7 +56,6 @@ class Settings(BaseSettings):
     nats_durable_prefix: str = "feed-ml"
     nats_subject_interaction_events: str = "vihi.interaction.engagement.events.v1"
     nats_subject_content_events: str = "vihi.content.events.v1"
-    nats_subject_gig_events: str = "vihi.gig.events.v1"
     nats_subject_user_events: str = "vihi.user.events.v1"
     nats_pull_wait_seconds: int = 5
     nats_ack_wait_seconds: int = 30
@@ -66,7 +65,6 @@ class Settings(BaseSettings):
 
     # Upstream internal service URLs
     content_service_url: str = "http://localhost:8080"
-    gig_service_url: str = "http://localhost:8081"
     user_service_url: str = "http://localhost:8082"
     connect_timeout_ms: int = 4000
 
@@ -77,12 +75,8 @@ class Settings(BaseSettings):
     notification_active_user_cutoff_days: int = 30
     notification_following_candidate_limit: int = 500
     notification_interest_candidate_limit: int = 250
-    notification_gig_nearby_candidate_limit: int = 1000
     notification_following_send_threshold: float = 0.55
     notification_interest_send_threshold: float = 0.70
-    # Gig-nearby is an aggressive geo lane: nearby candidates are caller-supplied
-    # and already radius-filtered, so do not drop them on score.
-    notification_gig_nearby_send_threshold: float = 0.0
     # Floor score for opted-in followers that have no ML profile yet (cold start),
     # so new-post notifications still reach them. The following lane bypasses the
     # send threshold entirely (followers explicitly subscribed to the creator).
@@ -105,14 +99,12 @@ class Settings(BaseSettings):
     # Consumer batch sizes
     interaction_consumer_batch_size: int = 50
     content_consumer_batch_size: int = 20
-    gig_consumer_batch_size: int = 20
     user_consumer_batch_size: int = 20
     embedding_job_batch_size: int = 32
 
     # Background jobs
     enable_background_jobs: bool = True
     enable_embedding_worker: bool = True
-    reconcile_pending_gig_mappings_interval_seconds: int = 600
     recompute_candidate_stats_interval_seconds: int = 3600
     incremental_bootstrap_interval_seconds: int = 1800
     integrity_sweep_interval_seconds: int = 86400
@@ -120,7 +112,6 @@ class Settings(BaseSettings):
 
     # Bootstrap / reconcile upstream read-only URLs
     bootstrap_content_db_url: str = ""
-    bootstrap_gig_db_url: str = ""
     bootstrap_user_db_url: str = ""
     bootstrap_interaction_db_url: str = ""
 
@@ -145,10 +136,6 @@ class Settings(BaseSettings):
     affinity_weight_behavior_replay: float = 3.0
     affinity_weight_behavior_loop: float = 2.0
     affinity_weight_behavior_skip: float = -4.0
-    affinity_weight_gig_quote_placed: float = 8.0
-    affinity_weight_gig_quote_accepted: float = 12.0
-    affinity_weight_gig_hired: float = 18.0
-    affinity_weight_gig_completed: float = 24.0
     affinity_decay: float = 0.995
 
     # Derived score caps
@@ -178,7 +165,6 @@ class Settings(BaseSettings):
         return [
             self.nats_subject_interaction_events,
             self.nats_subject_content_events,
-            self.nats_subject_gig_events,
             self.nats_subject_user_events,
         ]
 

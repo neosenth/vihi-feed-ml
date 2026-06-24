@@ -6,10 +6,9 @@ import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any, Iterator, Mapping, Sequence
 
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import delete, select, text
 
 from app.clients.content_client import ContentClient
-from app.clients.gig_client import GigClient
 from app.config import Settings
 from app.database import create_readonly_engine, session_scope
 from app.domain import ContentSnapshot, NormalizedEvent
@@ -33,13 +32,11 @@ class FeatureMaintenanceService:
         settings: Settings,
         repository: FeatureStoreRepository,
         content_client: ContentClient,
-        gig_client: GigClient,
         feature_updates: FeatureUpdateService,
     ):
         self.settings = settings
         self.repository = repository
         self.content_client = content_client
-        self.gig_client = gig_client
         self.feature_updates = feature_updates
         self.normalizer = EventNormalizer()
 
@@ -72,14 +69,6 @@ class FeatureMaintenanceService:
                         hero_media_asset_id,
                         hls_url,
                         thumbnail_url,
-                        gig_id,
-                        gig_title,
-                        currency,
-                        estimated_price,
-                        accepted_price,
-                        gig_status,
-                        quote_count,
-                        urgency,
                         created_at,
                         updated_at,
                         archived_at,
@@ -96,7 +85,6 @@ class FeatureMaintenanceService:
                 batch = []
             if batch:
                 await self._apply_content_batch(batch)
-            await self._bootstrap_gig_catalog()
             await self.repository.save_reconcile_state(
                 job_name,
                 watermark={"completed_at": utc_now().isoformat()},
@@ -108,14 +96,9 @@ class FeatureMaintenanceService:
             raise
 
     async def _apply_content_batch(self, batch: Sequence[Mapping[str, Any]]) -> None:
-        content_ids = [str(row["content_id"]) for row in batch]
-        gig_fields = await self.gig_client.batch_get_gig_fields_by_content_ids(content_ids)
         async with session_scope() as session:
             for row in batch:
                 snapshot = self._content_snapshot_from_row(row)
-                extra = gig_fields.get(snapshot.content_id)
-                if extra:
-                    self._merge_gig_fields(snapshot, extra)
                 item = await self.repository.upsert_content_snapshot(session, snapshot)
                 await self.repository.enqueue_embedding_job(
                     session,
@@ -123,59 +106,6 @@ class FeatureMaintenanceService:
                     content_id=item.content_id,
                     payload={"reason": "bootstrap_content_catalog"},
                 )
-
-    async def _bootstrap_gig_catalog(self) -> None:
-        if not self.settings.bootstrap_gig_db_url:
-            logger.info("bootstrap gig catalog skipped: bootstrap_gig_db_url not configured")
-            return
-        gig_rows = self._stream_rows(
-            self.settings.bootstrap_gig_db_url,
-            text(
-                """
-                SELECT
-                    id,
-                    content_id,
-                    client_id,
-                    gig_type,
-                    urgency,
-                    status,
-                    currency,
-                    estimated_price,
-                    accepted_price,
-                    total_quote_count,
-                    hired_user_id,
-                    location_lat,
-                    location_lng,
-                    location_name,
-                    title
-                FROM gigs
-                ORDER BY updated_at ASC
-                """
-            ),
-        )
-        async with session_scope() as session:
-            for row in gig_rows:
-                mapping = self._gig_mapping_from_row(row)
-                await self.repository.update_gig_mapping(session, mapping)
-                if not mapping.content_id:
-                    continue
-                item = await session.get(MLItemFeature, mapping.content_id)
-                if item is None:
-                    continue
-                item.gig_id = mapping.gig_id
-                item.gig_type = str(row["gig_type"]) if row["gig_type"] else item.gig_type
-                item.gig_status = str(row["status"]) if row["status"] else item.gig_status
-                item.gig_title = str(row["title"]) if row["title"] else item.gig_title
-                item.gig_currency = str(row["currency"]) if row["currency"] else item.gig_currency
-                item.gig_estimated_price = float(row["estimated_price"]) if row["estimated_price"] is not None else item.gig_estimated_price
-                item.gig_accepted_price = float(row["accepted_price"]) if row["accepted_price"] is not None else item.gig_accepted_price
-                item.gig_quote_count = int(row["total_quote_count"] or 0)
-                item.gig_urgency = str(row["urgency"]) if row["urgency"] else item.gig_urgency
-                item.location_name = str(row["location_name"]) if row["location_name"] else item.location_name
-                if row["location_lat"] is not None:
-                    item.latitude = float(row["location_lat"])
-                if row["location_lng"] is not None:
-                    item.longitude = float(row["location_lng"])
 
     async def bootstrap_follow_graph(self) -> None:
         job_name = "bootstrap-follow-graph"
@@ -238,61 +168,6 @@ class FeatureMaintenanceService:
             await self.repository.save_reconcile_state(job_name, last_error=str(exc))
             raise
 
-    async def reconcile_pending_gig_mappings(self, limit: int = 200) -> int:
-        job_name = "reconcile-pending-gig-mappings"
-        await self.repository.save_reconcile_state(job_name, mark_started=True)
-        repaired = 0
-        try:
-            rows = await self.repository.list_pending_gig_events(limit=limit)
-            if not rows:
-                await self.repository.save_reconcile_state(
-                    job_name,
-                    watermark={"repaired": 0, "completed_at": utc_now().isoformat()},
-                    mark_success=True,
-                )
-                return 0
-
-            gig_ids = sorted({row.gig_id for row in rows if row.gig_id})
-            resolved = await self.gig_client.batch_get_gigs_by_gig_ids(gig_ids)
-            content_ids_to_hydrate = [mapping.content_id for mapping in resolved.values() if mapping.content_id]
-            snapshots = await self.content_client.batch_get_contents_by_ids(content_ids_to_hydrate)
-            for snapshot in snapshots.values():
-                await self.feature_updates._hydrate_gig_fields(snapshot)
-
-            async with session_scope() as session:
-                for row in rows:
-                    if not row.gig_id:
-                        continue
-                    mapping = resolved.get(row.gig_id)
-                    if mapping is None or not mapping.content_id:
-                        continue
-                    await self.repository.update_gig_mapping(session, mapping)
-                    managed_row = await session.get(
-                        MLUserItemEvent,
-                        {"event_row_id": row.event_row_id, "occurred_at": row.occurred_at},
-                    )
-                    if managed_row is None:
-                        continue
-                    managed_row.content_id = mapping.content_id
-                    managed_row.unresolved_reason = None
-                    snapshot = snapshots.get(mapping.content_id)
-                    if snapshot:
-                        await self.repository.upsert_content_snapshot(session, snapshot)
-                    event = _normalized_event_from_row(row, override_content_id=mapping.content_id)
-                    await self.feature_updates.apply_resolved_event_context(session, event)
-                    repaired += 1
-
-            await self.repository.save_reconcile_state(
-                job_name,
-                watermark={"repaired": repaired, "completed_at": utc_now().isoformat()},
-                mark_success=True,
-            )
-            return repaired
-        except Exception as exc:
-            logger.exception("reconcile pending gig mappings failed")
-            await self.repository.save_reconcile_state(job_name, last_error=str(exc))
-            raise
-
     async def recompute_candidate_stats(self, *, days: int | None = None) -> None:
         job_name = "recompute-candidate-stats"
         await self.repository.save_reconcile_state(job_name, mark_started=True)
@@ -316,10 +191,7 @@ class FeatureMaintenanceService:
                                 COUNT(*) FILTER (WHERE action_label = 'share_created') AS share_count,
                                 COUNT(*) FILTER (WHERE action_label = 'bookmark_added') AS bookmark_count,
                                 COUNT(*) FILTER (WHERE action_label = 'like_added') AS like_count,
-                                COUNT(*) FILTER (WHERE action_label = 'comment_created') AS comment_count,
-                                COUNT(*) FILTER (WHERE action_label = 'gig_quote_placed') AS quote_count,
-                                COUNT(*) FILTER (WHERE action_label = 'gig_hired') AS hire_count,
-                                COUNT(*) FILTER (WHERE action_label = 'gig_completed') AS completion_conversion_count
+                                COUNT(*) FILTER (WHERE action_label = 'comment_created') AS comment_count
                             FROM ml_user_item_events
                             WHERE content_id IS NOT NULL AND occurred_at >= :since
                             GROUP BY content_id
@@ -341,9 +213,6 @@ class FeatureMaintenanceService:
                                 "bookmark_count": int(row["bookmark_count"] or 0),
                                 "like_count": int(row["like_count"] or 0),
                                 "comment_count": int(row["comment_count"] or 0),
-                                "quote_count": int(row["quote_count"] or 0),
-                                "hire_count": int(row["hire_count"] or 0),
-                                "completion_conversion_count": int(row["completion_conversion_count"] or 0),
                             },
                             window_start=since,
                             window_end=now,
@@ -385,8 +254,6 @@ class FeatureMaintenanceService:
     async def rebuild_item_features(self, content_id: str) -> None:
         snapshots = await self.content_client.batch_get_contents_by_ids([content_id])
         snapshot = snapshots.get(content_id)
-        if snapshot:
-            await self.feature_updates._hydrate_gig_fields(snapshot)
         async with session_scope() as session:
             if snapshot:
                 item = await self.repository.upsert_content_snapshot(session, snapshot)
@@ -428,7 +295,6 @@ class FeatureMaintenanceService:
         snapshot = snapshots.get(content_id)
         if not snapshot:
             return (False, bool(existing is not None and existing.is_rankable))
-        await self.feature_updates._hydrate_gig_fields(snapshot)
         async with session_scope() as session:
             item = await self.repository.upsert_content_snapshot(session, snapshot)
             is_rankable = bool(item.is_rankable)
@@ -436,7 +302,6 @@ class FeatureMaintenanceService:
 
     async def nightly_integrity_sweep(self) -> None:
         await self.bootstrap_recent_interactions(lookback_hours=self.settings.incremental_bootstrap_lookback_hours)
-        await self.reconcile_pending_gig_mappings()
         await self.recompute_candidate_stats(days=7)
 
     async def replay_dead_letters(self, *, limit: int = 100, subject: str | None = None) -> dict[str, int]:
@@ -526,7 +391,6 @@ class FeatureMaintenanceService:
                 actor_id=user_id,
                 creator_id=None,
                 content_id=content_id,
-                gig_id=None,
                 session_id=session_id,
                 view_id=base_id,
                 action_label="view_counted",
@@ -544,7 +408,6 @@ class FeatureMaintenanceService:
                     actor_id=user_id,
                     creator_id=None,
                     content_id=content_id,
-                    gig_id=None,
                     session_id=session_id,
                     view_id=base_id,
                     action_label="view_completed",
@@ -586,7 +449,6 @@ class FeatureMaintenanceService:
                     actor_id=user_id,
                     creator_id=None,
                     content_id=str(row["content_id"]),
-                    gig_id=None,
                     session_id=None,
                     view_id=None,
                     action_label=action_label,
@@ -616,7 +478,6 @@ class FeatureMaintenanceService:
                 actor_id=user_id,
                 creator_id=None,
                 content_id=str(row["content_id"]),
-                gig_id=None,
                 session_id=None,
                 view_id=None,
                 action_label="comment_created",
@@ -633,7 +494,6 @@ class FeatureMaintenanceService:
                     actor_id=user_id,
                     creator_id=None,
                     content_id=str(row["content_id"]),
-                    gig_id=None,
                     session_id=None,
                     view_id=None,
                     action_label="comment_deleted",
@@ -666,7 +526,6 @@ class FeatureMaintenanceService:
                 actor_id=user_id,
                 creator_id=None,
                 content_id=str(row["content_id"]),
-                gig_id=None,
                 session_id=str(row["session_id"]) if row["session_id"] else None,
                 view_id=str(row["view_id"]) if row["view_id"] else None,
                 action_label=f"behavior_{row['event_type']}",
@@ -706,47 +565,11 @@ class FeatureMaintenanceService:
             hero_media_asset_id=str(row["hero_media_asset_id"]) if row["hero_media_asset_id"] else None,
             hls_url=str(row["hls_url"]) if row["hls_url"] else None,
             thumbnail_url=str(row["thumbnail_url"]) if row["thumbnail_url"] else None,
-            gig_id=str(row["gig_id"]) if row["gig_id"] else None,
-            gig_title=str(row["gig_title"]) if row["gig_title"] else None,
-            gig_currency=str(row["currency"]) if row["currency"] else None,
-            gig_estimated_price=float(row["estimated_price"]) if row["estimated_price"] is not None else None,
-            gig_accepted_price=float(row["accepted_price"]) if row["accepted_price"] is not None else None,
-            gig_status=str(row["gig_status"]) if row["gig_status"] else None,
-            gig_quote_count=int(row["quote_count"] or 0),
-            gig_urgency=str(row["urgency"]) if row["urgency"] else None,
             created_at=_ensure_datetime(row["created_at"]) if row["created_at"] else None,
             updated_at=_ensure_datetime(row["updated_at"]) if row["updated_at"] else None,
             archived_at=_ensure_datetime(row["archived_at"]) if row["archived_at"] else None,
             tombstoned_at=_ensure_datetime(row["tombstoned_at"]) if row["tombstoned_at"] else None,
         )
-
-    def _gig_mapping_from_row(self, row: Mapping[str, Any]):
-        from app.domain import GigMappingSnapshot
-
-        return GigMappingSnapshot(
-            gig_id=str(row["id"]),
-            content_id=str(row["content_id"]) if row["content_id"] else None,
-            client_id=str(row["client_id"]) if row["client_id"] else None,
-            hired_user_id=str(row["hired_user_id"]) if row["hired_user_id"] else None,
-            latest_status=str(row["status"]) if row["status"] else None,
-            creator_id=str(row["client_id"]) if row["client_id"] else None,
-        )
-
-    def _merge_gig_fields(self, snapshot: ContentSnapshot, fields: Mapping[str, object]) -> None:
-        snapshot.gig_id = snapshot.gig_id or _as_optional_str(fields.get("gig_id"))
-        snapshot.gig_type = snapshot.gig_type or _as_optional_str(fields.get("gig_type"))
-        snapshot.gig_status = snapshot.gig_status or _as_optional_str(fields.get("gig_status"))
-        snapshot.gig_title = snapshot.gig_title or _as_optional_str(fields.get("gig_title"))
-        snapshot.gig_currency = snapshot.gig_currency or _as_optional_str(fields.get("gig_currency"))
-        snapshot.gig_estimated_price = snapshot.gig_estimated_price if snapshot.gig_estimated_price is not None else _as_optional_float(fields.get("gig_estimated_price"))
-        snapshot.gig_accepted_price = snapshot.gig_accepted_price if snapshot.gig_accepted_price is not None else _as_optional_float(fields.get("gig_accepted_price"))
-        snapshot.gig_quote_count = snapshot.gig_quote_count or int(fields.get("gig_quote_count") or 0)
-        snapshot.gig_urgency = snapshot.gig_urgency or _as_optional_str(fields.get("gig_urgency"))
-        snapshot.location_name = snapshot.location_name or _as_optional_str(fields.get("location_name"))
-        if snapshot.latitude is None:
-            snapshot.latitude = _as_optional_float(fields.get("latitude"))
-        if snapshot.longitude is None:
-            snapshot.longitude = _as_optional_float(fields.get("longitude"))
 
     def _recompute_candidate_stat_scores(self, stat: MLCandidateStat) -> None:
         views = max(stat.view_count or 0, 1)
@@ -792,10 +615,7 @@ class FeatureMaintenanceService:
                         COUNT(*) FILTER (WHERE action_label = 'share_created') AS share_count,
                         COUNT(*) FILTER (WHERE action_label = 'bookmark_added') AS bookmark_count,
                         COUNT(*) FILTER (WHERE action_label = 'like_added') AS like_count,
-                        COUNT(*) FILTER (WHERE action_label = 'comment_created') AS comment_count,
-                        COUNT(*) FILTER (WHERE action_label = 'gig_quote_placed') AS quote_count,
-                        COUNT(*) FILTER (WHERE action_label = 'gig_hired') AS hire_count,
-                        COUNT(*) FILTER (WHERE action_label = 'gig_completed') AS completion_conversion_count
+                        COUNT(*) FILTER (WHERE action_label = 'comment_created') AS comment_count
                     FROM ml_user_item_events
                     WHERE content_id = :content_id AND occurred_at >= :since
                     """
@@ -816,7 +636,6 @@ class FeatureMaintenanceService:
     def _reset_profile(self, profile: MLUserProfile) -> None:
         profile.creator_affinities = {}
         profile.hashtag_affinities = {}
-        profile.gig_type_affinities = {}
         profile.local_preference_hints = {}
         profile.total_views = 0
         profile.total_completions = 0
@@ -827,7 +646,6 @@ class FeatureMaintenanceService:
         profile.total_skips = 0
         profile.total_quotes = 0
         profile.total_hires = 0
-        profile.total_gig_completions = 0
         profile.avg_watch_time_seconds = 0.0
         profile.completion_tendency = 0.0
         profile.share_tendency = 0.0
@@ -844,7 +662,6 @@ class FeatureMaintenanceService:
         item.total_quote_count = 0
         item.total_hire_count = 0
         item.total_view_completion_count = 0
-        item.total_gig_completion_count = 0
         item.total_skip_count = 0
         item.total_replay_count = 0
         item.total_loop_count = 0
@@ -862,7 +679,6 @@ def _normalized_event_from_row(row: MLUserItemEvent, *, override_content_id: str
         actor_id=row.actor_id,
         creator_id=row.creator_id,
         content_id=override_content_id or row.content_id,
-        gig_id=row.gig_id,
         session_id=row.session_id,
         view_id=row.view_id,
         action_label=row.action_label,
@@ -876,11 +692,3 @@ def _ensure_datetime(value: Any) -> datetime:
     if isinstance(value, datetime):
         return value.astimezone(UTC) if value.tzinfo else value.replace(tzinfo=UTC)
     raise TypeError(f"expected datetime, got {type(value)!r}")
-
-
-def _as_optional_str(value: object) -> str | None:
-    return str(value) if value not in (None, "") else None
-
-
-def _as_optional_float(value: object) -> float | None:
-    return float(value) if value is not None else None

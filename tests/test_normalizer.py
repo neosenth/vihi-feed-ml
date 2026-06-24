@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
 
 from app.services.normalizer import EventNormalizer
 
@@ -51,8 +50,6 @@ def test_normalize_content_event_creates_snapshot() -> None:
             "state": "live",
             "visibility": "public",
             "caption": "hello",
-            "gig_id": "gig-1",
-            "gig_status": "open",
             "updated_at_unix_ms": 1712577600000,
         },
     }
@@ -67,30 +64,3 @@ def test_normalize_content_event_creates_snapshot() -> None:
     assert envelope.event.action_label == "content_updated"
     assert envelope.content_snapshot is not None
     assert envelope.content_snapshot.content_id == "content-1"
-    assert envelope.content_snapshot.gig_id == "gig-1"
-    assert envelope.gig_mapping is not None
-    assert envelope.gig_mapping.content_id == "content-1"
-
-
-def test_normalize_gig_event_without_content_id_marks_unresolved() -> None:
-    payload = {
-        "event": "gig.quote.placed",
-        "event_id": "gig-evt-1",
-        "gig_id": "gig-1",
-        "quoter_id": "user-2",
-        "client_id": "user-1",
-        "amount": 1200,
-    }
-
-    envelope = EventNormalizer().normalize(
-        subject="vihi.gig.events.v1",
-        payload=json.dumps(payload).encode("utf-8"),
-        published_at=datetime(2026, 4, 8, 12, 0, tzinfo=UTC),
-    )
-
-    assert envelope is not None
-    assert envelope.event.action_label == "gig_quote_placed"
-    assert envelope.event.content_id is None
-    assert envelope.event.unresolved_reason == "missing_content_id"
-    assert envelope.gig_mapping is not None
-    assert envelope.gig_mapping.gig_id == "gig-1"

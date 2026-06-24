@@ -64,8 +64,6 @@ class HashingSVDProvider(EmbeddingProvider):
         parts = [
             getattr(item, "caption", "") or "",
             " ".join(getattr(item, "hashtags", []) or []),
-            getattr(item, "gig_title", "") or "",
-            getattr(item, "gig_urgency", "") or "",
             getattr(item, "location_name", "") or "",
         ]
         return " \n ".join(part.strip() for part in parts if part and part.strip())

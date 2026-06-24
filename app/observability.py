@@ -88,10 +88,6 @@ consumer_failures_total = Counter(
     "Consumer failures by subject and bounded exception class.",
     ["subject", "error_class"],
 )
-pending_gig_reconcile = Gauge(
-    "feed_ml_pending_gig_reconcile",
-    "Pending gig-linked events waiting for content resolution.",
-)
 pending_embedding_jobs = Gauge(
     "feed_ml_pending_embedding_jobs",
     "Pending embedding jobs.",
@@ -193,8 +189,7 @@ def record_consumer_failure(subject: str, exc: BaseException) -> None:
     ).inc()
 
 
-def set_pending_counts(*, pending_gig_events: int, pending_embedding_job_count: int) -> None:
-    pending_gig_reconcile.set(max(pending_gig_events, 0))
+def set_pending_counts(*, pending_embedding_job_count: int) -> None:
     pending_embedding_jobs.set(max(pending_embedding_job_count, 0))
 
 

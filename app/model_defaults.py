@@ -15,7 +15,6 @@ from app.models import MLCandidateStat, MLItemFeature, MLUserProfile
 USER_PROFILE_MAP_FIELDS = (
     "creator_affinities",
     "hashtag_affinities",
-    "gig_type_affinities",
     "local_preference_hints",
 )
 USER_PROFILE_INT_FIELDS = (
@@ -28,7 +27,6 @@ USER_PROFILE_INT_FIELDS = (
     "total_skips",
     "total_quotes",
     "total_hires",
-    "total_gig_completions",
 )
 USER_PROFILE_FLOAT_FIELDS = (
     "avg_watch_time_seconds",
@@ -40,7 +38,6 @@ USER_PROFILE_FLOAT_FIELDS = (
 
 ITEM_LIST_FIELDS = ("hashtags", "mentions")
 ITEM_INT_FIELDS = (
-    "gig_quote_count",
     "total_view_count",
     "total_like_count",
     "total_comment_count",
@@ -49,7 +46,6 @@ ITEM_INT_FIELDS = (
     "total_quote_count",
     "total_hire_count",
     "total_view_completion_count",
-    "total_gig_completion_count",
     "total_skip_count",
     "total_replay_count",
     "total_loop_count",

@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
 from app.database import AsyncSessionLocal, session_scope
-from app.domain import ContentSnapshot, GigMappingSnapshot, NormalizedEvent
+from app.domain import ContentSnapshot, NormalizedEvent
 from app.model_defaults import (
     normalize_candidate_stat_defaults,
     normalize_item_feature_defaults,
@@ -25,12 +25,10 @@ from app.models import (
     MLConsumerDeadLetter,
     MLEmbeddingJob,
     MLFollowEdge,
-    MLGigContentMap,
     MLIngestedEvent,
     MLItemFeature,
     MLReconcileState,
     MLUserCreatorAffinityIndex,
-    MLUserGigTypeAffinityIndex,
     MLUserHashtagAffinityIndex,
     MLUserItemEvent,
     MLUserProfile,
@@ -170,7 +168,6 @@ class FeatureStoreRepository:
                 actor_id=event.actor_id,
                 creator_id=event.creator_id,
                 content_id=event.content_id,
-                gig_id=event.gig_id,
                 session_id=event.session_id,
                 view_id=event.view_id,
                 action_label=event.action_label,
@@ -207,38 +204,12 @@ class FeatureStoreRepository:
         row.hero_media_asset_id = snapshot.hero_media_asset_id
         row.hls_url = snapshot.hls_url
         row.thumbnail_url = snapshot.thumbnail_url
-        row.gig_id = snapshot.gig_id
-        row.gig_title = snapshot.gig_title
-        row.gig_type = snapshot.gig_type
-        row.gig_status = snapshot.gig_status
-        row.gig_currency = snapshot.gig_currency
-        row.gig_estimated_price = snapshot.gig_estimated_price
-        row.gig_accepted_price = snapshot.gig_accepted_price
-        row.gig_quote_count = snapshot.gig_quote_count
-        row.gig_urgency = snapshot.gig_urgency
         if snapshot.state == "live":
             row.published_at = snapshot.created_at or snapshot.updated_at or row.published_at
         row.archived_at = snapshot.archived_at
         row.tombstoned_at = snapshot.tombstoned_at
         row.is_rankable = snapshot.state == "live" and snapshot.visibility == "public"
         return row
-
-    async def update_gig_mapping(self, session: AsyncSession, mapping: GigMappingSnapshot) -> MLGigContentMap:
-        row = await session.get(MLGigContentMap, mapping.gig_id)
-        if row is None:
-            row = MLGigContentMap(gig_id=mapping.gig_id)
-            session.add(row)
-        row.content_id = mapping.content_id
-        row.creator_id = mapping.creator_id
-        row.client_id = mapping.client_id
-        row.hired_user_id = mapping.hired_user_id
-        row.latest_status = mapping.latest_status
-        row.last_seen_at = utc_now()
-        return row
-
-    async def get_gig_mapping(self, gig_id: str) -> Optional[MLGigContentMap]:
-        async with AsyncSessionLocal() as session:
-            return await session.get(MLGigContentMap, gig_id)
 
     async def upsert_follow_edge(
         self,
@@ -341,9 +312,6 @@ class FeatureStoreRepository:
         await session.execute(
             delete(MLUserHashtagAffinityIndex).where(MLUserHashtagAffinityIndex.user_id == user_id)
         )
-        await session.execute(
-            delete(MLUserGigTypeAffinityIndex).where(MLUserGigTypeAffinityIndex.user_id == user_id)
-        )
 
         last_active_at = profile.last_active_at
         for key, score in self._top_affinities(profile.creator_affinities, limit_per_index):
@@ -360,15 +328,6 @@ class FeatureStoreRepository:
                 MLUserHashtagAffinityIndex(
                     user_id=user_id,
                     hashtag=key,
-                    affinity_score=score,
-                    last_active_at=last_active_at,
-                )
-            )
-        for key, score in self._top_affinities(profile.gig_type_affinities, limit_per_index):
-            session.add(
-                MLUserGigTypeAffinityIndex(
-                    user_id=user_id,
-                    gig_type=key,
                     affinity_score=score,
                     last_active_at=last_active_at,
                 )
@@ -397,16 +356,6 @@ class FeatureStoreRepository:
             text(
                 """
                 UPDATE ml_user_hashtag_affinity_index
-                SET last_active_at = :last_active_at, updated_at = NOW()
-                WHERE user_id = :user_id
-                """
-            ),
-            {"user_id": user_id, "last_active_at": last_active_at},
-        )
-        await session.execute(
-            text(
-                """
-                UPDATE ml_user_gig_type_affinity_index
                 SET last_active_at = :last_active_at, updated_at = NOW()
                 WHERE user_id = :user_id
                 """
@@ -566,10 +515,6 @@ class FeatureStoreRepository:
                                 "like_added",
                                 "bookmark_added",
                                 "share_created",
-                                "gig_quote_placed",
-                                "gig_quote_accepted",
-                                "gig_hired",
-                                "gig_completed",
                             ]
                         ),
                     )
@@ -794,26 +739,6 @@ class FeatureStoreRepository:
                     )
                 await accumulate(hashtag_query, 0.25 / max(len(hashtags), 1))
 
-            if item.gig_type:
-                gig_type_filters = [
-                    MLUserGigTypeAffinityIndex.gig_type == item.gig_type,
-                    ~MLUserGigTypeAffinityIndex.user_id.in_(active_followers),
-                ]
-                if excluded:
-                    gig_type_filters.append(~MLUserGigTypeAffinityIndex.user_id.in_(excluded))
-                gig_type_query = (
-                    select(MLUserGigTypeAffinityIndex.user_id, MLUserGigTypeAffinityIndex.affinity_score)
-                    .join(MLUserProfile, MLUserProfile.user_id == MLUserGigTypeAffinityIndex.user_id)
-                    .where(and_(*gig_type_filters))
-                    .order_by(desc(MLUserGigTypeAffinityIndex.affinity_score), desc(MLUserProfile.last_active_at))
-                    .limit(limit // 2)
-                )
-                if inactive_since is not None:
-                    gig_type_query = gig_type_query.where(
-                        MLUserProfile.last_active_at >= inactive_since
-                    )
-                await accumulate(gig_type_query, 0.20)
-
             if item.embedding:
                 distance = MLUserProfile.embedding.cosine_distance(list(item.embedding))
                 similarity_filters = [
@@ -836,33 +761,6 @@ class FeatureStoreRepository:
 
             ranked = sorted(scores.items(), key=lambda item: item[1], reverse=True)
             return {user_id: score for user_id, score in ranked[:limit]}
-
-    async def list_pending_gig_events(self, limit: int = 200) -> List[MLUserItemEvent]:
-        async with AsyncSessionLocal() as session:
-            result = await session.execute(
-                select(MLUserItemEvent)
-                .where(
-                    and_(
-                        MLUserItemEvent.gig_id.is_not(None),
-                        MLUserItemEvent.content_id.is_(None),
-                    )
-                )
-                .order_by(MLUserItemEvent.occurred_at.asc())
-                .limit(limit)
-            )
-            return list(result.scalars())
-
-    async def count_pending_gig_events(self) -> int:
-        async with AsyncSessionLocal() as session:
-            result = await session.execute(
-                select(func.count()).select_from(MLUserItemEvent).where(
-                    and_(
-                        MLUserItemEvent.gig_id.is_not(None),
-                        MLUserItemEvent.content_id.is_(None),
-                    )
-                )
-            )
-            return int(result.scalar_one() or 0)
 
     async def set_event_content_resolution(
         self,

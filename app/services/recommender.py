@@ -114,15 +114,6 @@ class RecommendationService:
                 inactive_since=inactive_since,
             )
             seed_scores = {user_id: 1.0 for user_id in candidate_ids}
-        elif lane == "gig_nearby":
-            # Caller (feed-service) supplies the already radius-filtered nearby
-            # candidate set; ML only ranks/boosts by gig-type affinity here.
-            nearby_ids = [
-                user_id
-                for user_id in request.candidate_user_ids
-                if user_id and user_id not in exclusions
-            ][: self.settings.notification_gig_nearby_candidate_limit]
-            seed_scores = {user_id: 1.0 for user_id in nearby_ids}
         else:
             seed_scores = await self.repository.get_interest_recipient_seed_scores(
                 item=item,
@@ -137,19 +128,19 @@ class RecommendationService:
         recipients: List[ScoredNotificationRecipient] = []
         used_fallback_features = stat is None or item.embedding is None
         threshold_drops = 0
-        # The following and gig_nearby lanes are explicit opt-ins (followers /
-        # nearby users who set their gig radius), so they bypass the send
-        # threshold; only the interest lane is gated on score.
+        # The following lane is an explicit opt-in (followers subscribed to the
+        # creator), so it bypasses the send threshold; only the interest lane is
+        # gated on score.
         threshold = self.settings.notification_interest_send_threshold
-        threshold_bypass_lanes = {"following", "gig_nearby"}
+        threshold_bypass_lanes = {"following"}
         fallback_score = self.settings.notification_following_fallback_score
 
         for user_id in candidate_ids:
             profile = profiles.get(user_id)
             if profile is None:
                 used_fallback_features = True
-                # Cold start: opted-in followers / nearby gig candidates with no
-                # ML profile yet must still be notified. Other lanes skip.
+                # Cold start: opted-in followers with no ML profile yet must
+                # still be notified. Other lanes skip.
                 if lane in threshold_bypass_lanes:
                     recipients.append(
                         ScoredNotificationRecipient(
@@ -285,21 +276,9 @@ class RecommendationService:
             used_fallback = True
 
         freshness_score = self._freshness_score(item)
-        urgency_score = self._urgency_score(item)
         novelty_score = freshness_score
         effective_engagement = engagement_score
         effective_conversion = conversion_score
-
-        if item.gig_id:
-            effective_engagement = max(
-                0.0,
-                min(
-                    1.0,
-                    engagement_score * surface_profile["gig_engagement_weight"]
-                    + conversion_score * surface_profile["gig_conversion_weight"],
-                ),
-            )
-            effective_conversion = max(conversion_score, urgency_score*0.5)
 
         total_score = (
             location_score * surface_profile["location"]
@@ -309,7 +288,6 @@ class RecommendationService:
             + freshness_score * surface_profile["freshness"]
             + creator_affinity_score * surface_profile["creator_affinity"]
             + effective_conversion * surface_profile["conversion"]
-            + urgency_score * surface_profile["urgency"]
             + novelty_score * surface_profile["novelty"]
         )
         breakdown = {
@@ -320,7 +298,6 @@ class RecommendationService:
             "freshness": round(freshness_score, 6),
             "creator_affinity": round(creator_affinity_score, 6),
             "conversion": round(effective_conversion, 6),
-            "urgency": round(urgency_score, 6),
             "novelty": round(novelty_score, 6),
             "total": round(max(0.0, min(1.0, total_score)), 6),
         }
@@ -336,11 +313,8 @@ class RecommendationService:
                 "engagement": 0.18,
                 "freshness": 0.08,
                 "creator_affinity": 0.08,
-                "conversion": 0.12 if item.gig_id else 0.04,
-                "urgency": 0.06 if item.gig_id else 0.0,
+                "conversion": 0.04,
                 "novelty": 0.08,
-                "gig_engagement_weight": 0.35,
-                "gig_conversion_weight": 0.65,
             }
         if surface == "following":
             return {
@@ -350,25 +324,8 @@ class RecommendationService:
                 "engagement": 0.18,
                 "freshness": 0.18,
                 "creator_affinity": 0.18,
-                "conversion": 0.06 if item.gig_id else 0.02,
-                "urgency": 0.02 if item.gig_id else 0.0,
+                "conversion": 0.02,
                 "novelty": 0.02,
-                "gig_engagement_weight": 0.45,
-                "gig_conversion_weight": 0.55,
-            }
-        if surface == "discover_home_gigs":
-            return {
-                "location": 0.08,
-                "similarity": 0.02,
-                "collaborative": 0.10,
-                "engagement": 0.06,
-                "freshness": 0.05,
-                "creator_affinity": 0.02,
-                "conversion": 0.40,
-                "urgency": 0.15,
-                "novelty": 0.05,
-                "gig_engagement_weight": 0.15,
-                "gig_conversion_weight": 0.85,
             }
         if surface in {"discover_home_videos", "search_content"}:
             return {
@@ -378,11 +335,8 @@ class RecommendationService:
                 "engagement": 0.20,
                 "freshness": 0.10,
                 "creator_affinity": 0.06,
-                "conversion": 0.06 if item.gig_id else 0.0,
-                "urgency": 0.02 if item.gig_id else 0.0,
+                "conversion": 0.0,
                 "novelty": 0.06,
-                "gig_engagement_weight": 0.40,
-                "gig_conversion_weight": 0.60,
             }
         return {
             "location": self.settings.location_weight,
@@ -392,65 +346,39 @@ class RecommendationService:
             "freshness": self.settings.freshness_weight,
             "creator_affinity": self.settings.creator_affinity_weight,
             "conversion": 0.0,
-            "urgency": 0.0,
             "novelty": 0.0,
-            "gig_engagement_weight": 0.50,
-            "gig_conversion_weight": 0.50,
         }
 
     def _notification_lane(self, surface: str) -> str:
         normalized = (surface or "").strip().lower()
         if normalized.endswith("following"):
             return "following"
-        if normalized.endswith("gig_nearby"):
-            return "gig_nearby"
         return "interest"
 
     def _notification_surface_profile(self, lane: str, item: MLItemFeature) -> Dict[str, float]:
-        if lane == "gig_nearby":
-            # Nearby gig lane: candidates are already geo-qualified, so weight
-            # gig-type interaction affinity + conversion/urgency highest.
-            return {
-                "lane_prior": 0.20,
-                "creator_affinity": 0.04,
-                "hashtag_affinity": 0.04,
-                "gig_type_affinity": 0.22,
-                "similarity": 0.04,
-                "collaborative": 0.06,
-                "freshness": 0.12,
-                "engagement_tendency": 0.06,
-                "share_tendency": 0.02,
-                "conversion_tendency": 0.10,
-                "urgency": 0.10,
-                "local_preference": 0.0,
-            }
         if lane == "following":
             return {
                 "lane_prior": 0.12,
                 "creator_affinity": 0.24,
                 "hashtag_affinity": 0.06,
-                "gig_type_affinity": 0.05 if item.gig_id else 0.0,
                 "similarity": 0.10,
                 "collaborative": 0.08,
                 "freshness": 0.16,
                 "engagement_tendency": 0.10,
                 "share_tendency": 0.05,
-                "conversion_tendency": 0.06 if item.gig_id else 0.0,
-                "urgency": 0.05 if item.gig_id else 0.0,
+                "conversion_tendency": 0.0,
                 "local_preference": 0.08 if item.latitude is not None and item.longitude is not None else 0.0,
             }
         return {
             "lane_prior": 0.10,
             "creator_affinity": 0.14,
             "hashtag_affinity": 0.18,
-            "gig_type_affinity": 0.08 if item.gig_id else 0.0,
             "similarity": 0.22,
             "collaborative": 0.10,
             "freshness": 0.14,
             "engagement_tendency": 0.08,
             "share_tendency": 0.04,
-            "conversion_tendency": 0.07 if item.gig_id else 0.0,
-            "urgency": 0.04 if item.gig_id else 0.0,
+            "conversion_tendency": 0.0,
             "local_preference": 0.05 if item.latitude is not None and item.longitude is not None else 0.0,
         }
 
@@ -466,7 +394,6 @@ class RecommendationService:
         profile_weights = self._notification_surface_profile(lane, item)
         creator_affinity = self._normalize_affinity_value((profile.creator_affinities or {}).get(item.creator_id))
         hashtag_affinity = self._hashtag_affinity_score(profile, item)
-        gig_type_affinity = self._normalize_affinity_value((profile.gig_type_affinities or {}).get(item.gig_type))
         similarity = 0.5
         used_fallback = False
         if profile.embedding and item.embedding:
@@ -482,7 +409,6 @@ class RecommendationService:
         else:
             used_fallback = True
         freshness = self._freshness_score(item)
-        urgency = self._urgency_score(item)
         engagement_tendency = max(
             0.0,
             min(
@@ -508,49 +434,33 @@ class RecommendationService:
             lane_prior * profile_weights["lane_prior"]
             + creator_affinity * profile_weights["creator_affinity"]
             + hashtag_affinity * profile_weights["hashtag_affinity"]
-            + gig_type_affinity * profile_weights["gig_type_affinity"]
             + similarity * profile_weights["similarity"]
             + collaborative * profile_weights["collaborative"]
             + freshness * profile_weights["freshness"]
             + engagement_tendency * profile_weights["engagement_tendency"]
             + share_tendency * profile_weights["share_tendency"]
             + conversion_tendency * profile_weights["conversion_tendency"]
-            + urgency * profile_weights["urgency"]
             + local_preference * profile_weights["local_preference"]
         )
         breakdown = {
             "lane_prior": round(lane_prior, 6),
             "creator_affinity": round(creator_affinity, 6),
             "hashtag_affinity": round(hashtag_affinity, 6),
-            "gig_type_affinity": round(gig_type_affinity, 6),
             "similarity": round(similarity, 6),
             "collaborative": round(collaborative, 6),
             "freshness": round(freshness, 6),
             "engagement_tendency": round(engagement_tendency, 6),
             "share_tendency": round(share_tendency, 6),
             "conversion_tendency": round(conversion_tendency, 6),
-            "urgency": round(urgency, 6),
             "local_preference": round(local_preference, 6),
             "total": round(max(0.0, min(1.0, total_score)), 6),
         }
         return {"breakdown": breakdown, "used_fallback": used_fallback}
 
-    def _urgency_score(self, item: MLItemFeature) -> float:
-        urgency = (item.gig_urgency or "").strip().lower()
-        if urgency == "urgent":
-            return 1.0
-        if urgency == "high_priority":
-            return 0.6
-        if urgency == "regular":
-            return 0.0
-        return 0.0
-
     def _creator_affinity_score(self, profile: MLUserProfile, item: MLItemFeature) -> float:
         components: List[float] = []
         if item.creator_id:
             components.append(self._normalize_affinity_value((profile.creator_affinities or {}).get(item.creator_id)))
-        if item.gig_type:
-            components.append(self._normalize_affinity_value((profile.gig_type_affinities or {}).get(item.gig_type)))
         if item.hashtags:
             tag_values = [
                 self._normalize_affinity_value((profile.hashtag_affinities or {}).get(tag))

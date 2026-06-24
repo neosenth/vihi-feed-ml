@@ -25,7 +25,6 @@ def _event() -> NormalizedEvent:
         actor_id="user-1",
         creator_id=None,
         content_id="content-1",
-        gig_id=None,
         session_id="session-1",
         view_id="view-1",
         action_label="view_counted",
@@ -178,7 +177,6 @@ async def test_dead_letter_replay_processes_successfully_after_fix(monkeypatch) 
         settings,
         _ReplayRepository(row),
         content_client=None,
-        gig_client=None,
         feature_updates=feature_updates,
     )
 

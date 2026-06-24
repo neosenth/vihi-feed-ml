@@ -95,13 +95,6 @@ class FeedMLRuntime:
                     ),
                     asyncio.create_task(
                         self._consumer_loop(
-                            subject=self.settings.nats_subject_gig_events,
-                            durable_suffix="gig",
-                            batch_size=self.settings.gig_consumer_batch_size,
-                        )
-                    ),
-                    asyncio.create_task(
-                        self._consumer_loop(
                             subject=self.settings.nats_subject_user_events,
                             durable_suffix="user",
                             batch_size=self.settings.user_consumer_batch_size,
@@ -118,13 +111,6 @@ class FeedMLRuntime:
             self._tasks.extend(
                 [
                     asyncio.create_task(self._metrics_refresh_loop()),
-                    asyncio.create_task(
-                        self._periodic_loop(
-                            "reconcile-pending-gig-mappings",
-                            self.settings.reconcile_pending_gig_mappings_interval_seconds,
-                            lambda: self.maintenance.reconcile_pending_gig_mappings(),
-                        )
-                    ),
                     asyncio.create_task(
                         self._periodic_loop(
                             "recompute-candidate-stats",
@@ -318,10 +304,8 @@ class FeedMLRuntime:
         interval = max(self.settings.metrics_refresh_interval_seconds, 5)
         while not self._stop.is_set():
             try:
-                pending_gig_events = await self.repository.count_pending_gig_events()
                 pending_embedding_job_count = await self.repository.count_pending_embedding_jobs()
                 set_pending_counts(
-                    pending_gig_events=pending_gig_events,
                     pending_embedding_job_count=pending_embedding_job_count,
                 )
             except asyncio.CancelledError:

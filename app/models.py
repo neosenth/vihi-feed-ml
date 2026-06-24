@@ -13,7 +13,6 @@ from sqlalchemy import (
     Float,
     Integer,
     LargeBinary,
-    Numeric,
     PrimaryKeyConstraint,
     String,
     Text,
@@ -62,7 +61,6 @@ class MLUserItemEvent(Base):
     actor_id = Column(String(64), nullable=True)
     creator_id = Column(String(64), nullable=True)
     content_id = Column(String(64), nullable=True)
-    gig_id = Column(String(64), nullable=True)
     session_id = Column(String(128), nullable=True)
     view_id = Column(String(64), nullable=True)
     action_label = Column(String(128), nullable=False)
@@ -89,15 +87,6 @@ class MLItemFeature(Base):
     place_name = Column(Text, nullable=True)
     place_id = Column(Text, nullable=True)
     location_name = Column(Text, nullable=True)
-    gig_id = Column(String(64), nullable=True, unique=True)
-    gig_title = Column(Text, nullable=True)
-    gig_type = Column(String(32), nullable=True)
-    gig_status = Column(String(32), nullable=True)
-    gig_currency = Column(String(16), nullable=True)
-    gig_estimated_price = Column(Numeric(18, 2), nullable=True)
-    gig_accepted_price = Column(Numeric(18, 2), nullable=True)
-    gig_quote_count = Column(Integer, nullable=False, default=0)
-    gig_urgency = Column(String(32), nullable=True)
     hero_media_asset_id = Column(String(64), nullable=True)
     hls_url = Column(Text, nullable=True)
     thumbnail_url = Column(Text, nullable=True)
@@ -114,7 +103,6 @@ class MLItemFeature(Base):
     total_quote_count = Column(Integer, nullable=False, default=0)
     total_hire_count = Column(Integer, nullable=False, default=0)
     total_view_completion_count = Column(Integer, nullable=False, default=0)
-    total_gig_completion_count = Column(Integer, nullable=False, default=0)
     total_skip_count = Column(Integer, nullable=False, default=0)
     total_replay_count = Column(Integer, nullable=False, default=0)
     total_loop_count = Column(Integer, nullable=False, default=0)
@@ -132,7 +120,6 @@ class MLUserProfile(Base):
     user_id = Column(String(64), primary_key=True)
     creator_affinities = Column(JSONB, nullable=False, default=dict)
     hashtag_affinities = Column(JSONB, nullable=False, default=dict)
-    gig_type_affinities = Column(JSONB, nullable=False, default=dict)
     local_preference_hints = Column(JSONB, nullable=False, default=dict)
     total_views = Column(Integer, nullable=False, default=0)
     total_completions = Column(Integer, nullable=False, default=0)
@@ -143,7 +130,6 @@ class MLUserProfile(Base):
     total_skips = Column(Integer, nullable=False, default=0)
     total_quotes = Column(Integer, nullable=False, default=0)
     total_hires = Column(Integer, nullable=False, default=0)
-    total_gig_completions = Column(Integer, nullable=False, default=0)
     avg_watch_time_seconds = Column(Float, nullable=False, default=0.0)
     completion_tendency = Column(Float, nullable=False, default=0.0)
     share_tendency = Column(Float, nullable=False, default=0.0)
@@ -174,18 +160,6 @@ class MLUserHashtagAffinityIndex(Base):
 
     user_id = Column(String(64), primary_key=True)
     hashtag = Column(String(255), primary_key=True)
-    affinity_score = Column(Float, nullable=False, default=0.0)
-    last_active_at = Column(DateTime(timezone=True), nullable=True)
-    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
-
-
-class MLUserGigTypeAffinityIndex(Base):
-    """Reverse index from gig-type affinity to interested users."""
-
-    __tablename__ = "ml_user_gig_type_affinity_index"
-
-    user_id = Column(String(64), primary_key=True)
-    gig_type = Column(String(64), primary_key=True)
     affinity_score = Column(Float, nullable=False, default=0.0)
     last_active_at = Column(DateTime(timezone=True), nullable=True)
     updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
@@ -248,21 +222,6 @@ class MLFollowEdge(Base):
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
     deleted_at = Column(DateTime(timezone=True), nullable=True)
     updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
-
-
-class MLGigContentMap(Base):
-    """Durable mapping from gig ids to content ids plus gig actors/state."""
-
-    __tablename__ = "ml_gig_content_map"
-
-    gig_id = Column(String(64), primary_key=True)
-    content_id = Column(String(64), nullable=True)
-    creator_id = Column(String(64), nullable=True)
-    client_id = Column(String(64), nullable=True)
-    hired_user_id = Column(String(64), nullable=True)
-    latest_status = Column(String(32), nullable=True)
-    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
-    last_seen_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
 class MLEmbeddingJob(Base):
