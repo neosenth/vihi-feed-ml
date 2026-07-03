@@ -261,10 +261,9 @@ class FeatureUpdateService:
         profile.completion_tendency = coalesce_int(profile.total_completions) / total_views
         profile.share_tendency = coalesce_int(profile.total_shares) / total_views
         profile.bookmark_tendency = coalesce_int(profile.total_bookmarks) / total_views
-        profile.conversion_tendency = (
-            coalesce_int(profile.total_quotes)
-            + coalesce_int(profile.total_hires)
-        ) / total_views
+        # Gig-era quote/hire conversion signals were removed; no conversion
+        # inputs remain, so the tendency is permanently zero.
+        profile.conversion_tendency = 0.0
 
     def _item_counter_deltas(self, event: NormalizedEvent) -> Dict[str, int]:
         mapping = {
@@ -313,8 +312,6 @@ class FeatureUpdateService:
         comments = coalesce_int(item.total_comment_count)
         shares = coalesce_int(item.total_share_count)
         bookmarks = coalesce_int(item.total_bookmark_count)
-        quotes = coalesce_int(item.total_quote_count)
-        hires = coalesce_int(item.total_hire_count)
 
         if views <= 0:
             item.quality_score = 0.0
@@ -323,12 +320,12 @@ class FeatureUpdateService:
 
         engagement_rate = (likes + comments * 2 + shares * 3 + bookmarks * 2) / views
         completion_rate = view_completions / views
-        conversion_rate = (quotes + hires * 3) / views
         normalized_engagement = min(engagement_rate / self.settings.max_engagement_rate, 1.0)
-        normalized_conversion = min(conversion_rate / self.settings.max_conversion_rate, 1.0)
 
         item.quality_score = max(0.0, min(1.0, normalized_engagement * 0.7 + completion_rate * 0.3))
-        item.conversion_score = max(0.0, min(1.0, normalized_conversion))
+        # Gig-era quote/hire conversion signals were removed; no conversion
+        # inputs remain, so the score is permanently zero.
+        item.conversion_score = 0.0
 
     def _adjust_affinity_map(self, values: Optional[Dict], key: Optional[str], delta: float) -> Dict:
         if not key:

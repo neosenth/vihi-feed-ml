@@ -584,11 +584,7 @@ class FeatureMaintenanceService:
             0.0,
             min(
                 1.0,
-                (
-                    (stat.quote_count or 0)
-                    + (stat.hire_count or 0) * 3
-                    + (stat.completion_conversion_count or 0) * 5
-                )
+                ((stat.completion_conversion_count or 0) * 5)
                 / views
                 / self.settings.max_conversion_rate,
             ),
@@ -644,8 +640,6 @@ class FeatureMaintenanceService:
         profile.total_shares = 0
         profile.total_bookmarks = 0
         profile.total_skips = 0
-        profile.total_quotes = 0
-        profile.total_hires = 0
         profile.avg_watch_time_seconds = 0.0
         profile.completion_tendency = 0.0
         profile.share_tendency = 0.0
@@ -659,8 +653,6 @@ class FeatureMaintenanceService:
         item.total_comment_count = 0
         item.total_share_count = 0
         item.total_bookmark_count = 0
-        item.total_quote_count = 0
-        item.total_hire_count = 0
         item.total_view_completion_count = 0
         item.total_skip_count = 0
         item.total_replay_count = 0

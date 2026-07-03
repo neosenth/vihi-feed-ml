@@ -25,8 +25,6 @@ USER_PROFILE_INT_FIELDS = (
     "total_shares",
     "total_bookmarks",
     "total_skips",
-    "total_quotes",
-    "total_hires",
 )
 USER_PROFILE_FLOAT_FIELDS = (
     "avg_watch_time_seconds",
@@ -43,8 +41,6 @@ ITEM_INT_FIELDS = (
     "total_comment_count",
     "total_share_count",
     "total_bookmark_count",
-    "total_quote_count",
-    "total_hire_count",
     "total_view_completion_count",
     "total_skip_count",
     "total_replay_count",
@@ -61,8 +57,6 @@ CANDIDATE_STAT_INT_FIELDS = (
     "bookmark_count",
     "like_count",
     "comment_count",
-    "quote_count",
-    "hire_count",
     "completion_conversion_count",
 )
 CANDIDATE_STAT_FLOAT_FIELDS = (
