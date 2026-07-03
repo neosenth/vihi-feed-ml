@@ -261,7 +261,7 @@ class FeatureUpdateService:
         profile.completion_tendency = coalesce_int(profile.total_completions) / total_views
         profile.share_tendency = coalesce_int(profile.total_shares) / total_views
         profile.bookmark_tendency = coalesce_int(profile.total_bookmarks) / total_views
-        # Gig-era quote/hire conversion signals were removed; no conversion
+        # Legacy marketplace conversion signals were removed; no conversion
         # inputs remain, so the tendency is permanently zero.
         profile.conversion_tendency = 0.0
 
@@ -323,7 +323,7 @@ class FeatureUpdateService:
         normalized_engagement = min(engagement_rate / self.settings.max_engagement_rate, 1.0)
 
         item.quality_score = max(0.0, min(1.0, normalized_engagement * 0.7 + completion_rate * 0.3))
-        # Gig-era quote/hire conversion signals were removed; no conversion
+        # Legacy marketplace conversion signals were removed; no conversion
         # inputs remain, so the score is permanently zero.
         item.conversion_score = 0.0
 
