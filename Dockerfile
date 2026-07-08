@@ -9,12 +9,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN pip install poetry==2.3.1
 WORKDIR /app
 
-COPY .netrc /root/.netrc
-RUN chmod 600 /root/.netrc
-
 COPY pyproject.toml poetry.lock* ./
 ARG POETRY_INSTALL_CACHE_BUST=2026-04-09-feed-ml
-RUN poetry config virtualenvs.create false && poetry install --no-root --only main
+# Private git deps auth via BuildKit secret (never baked into layers)
+RUN --mount=type=secret,id=netrc,target=/root/.netrc \
+    poetry config virtualenvs.create false && poetry install --no-root --only main
 
 FROM python:3.12-slim
 

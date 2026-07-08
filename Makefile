@@ -2,9 +2,9 @@ APP_NAME=vihi-feed-ml
 PYTHON=poetry run python
 PYTEST=poetry run python -m pytest
 ALEMBIC=poetry run python -m alembic
-DOCKER_IMAGE=cr.xsenth.com/neosenth/vihi-feed-ml
+DOCKER_IMAGE=ghcr.io/neosenth/vihi-feed-ml
 DATABASE_URL?=postgresql://vihi:vihi123@localhost:5432/vihi_feed_db?sslmode=disable
-SDK_REPO=https://git.xsenth.com/neosenth/vihi-gen-python.git
+SDK_REPO=https://github.com/neosenth/vihi-gen-python.git
 
 .PHONY: all run update-sdk update-and-run deps test test-cover clean help lint fmt \
         migrate-up migrate-down migrate-status migrate-create migrate-history \
