@@ -33,6 +33,28 @@ from app.services.normalizer import EventNormalizer, payload_hash
 logger = logging.getLogger(__name__)
 
 
+# Adaptive-backoff ceilings for the loops that poll Postgres.
+#
+# The base intervals below are right when work is flowing and ruinous when it is
+# not: on a scale-to-zero deployment the managed Postgres is billed by
+# compute-time and only autosuspends after five idle minutes, so any loop that
+# queries it every couple of seconds keeps it awake -- and billed -- forever,
+# even with zero traffic. Each of these loops therefore doubles its delay on an
+# empty pass up to the ceiling and snaps straight back to its base interval the
+# moment it finds work.
+#
+# Backing off never drops anything. Embedding jobs are durable rows in
+# ml_embedding_jobs; one enqueued during a long sleep is picked up on the next
+# pass, delayed but never lost. The pending-jobs gauge is only an observability
+# reading, and it can only go stale while the reading is zero.
+#
+# NOTE: the NATS consumer loops are deliberately untouched. They poll the
+# in-container broker, which costs nothing.
+EMBEDDING_WORKER_IDLE_INTERVAL_SECONDS = 2.0
+EMBEDDING_WORKER_MAX_IDLE_INTERVAL_SECONDS = 600.0
+METRICS_REFRESH_MAX_INTERVAL_SECONDS = 600.0
+
+
 class FeedMLRuntime:
     """Owns NATS consumers, embedding workers, and scheduled jobs."""
 
@@ -240,6 +262,7 @@ class FeedMLRuntime:
 
     async def _embedding_worker_loop(self) -> None:
         logger.info("Started embedding worker")
+        delay = EMBEDDING_WORKER_IDLE_INTERVAL_SECONDS
         while not self._stop.is_set():
             try:
                 jobs = await self.repository.claim_embedding_jobs(
@@ -247,8 +270,12 @@ class FeedMLRuntime:
                     self._lease_owner,
                 )
                 if not jobs:
-                    await asyncio.sleep(2)
+                    await self._sleep(delay)
+                    delay = min(delay * 2, EMBEDDING_WORKER_MAX_IDLE_INTERVAL_SECONDS)
                     continue
+                # Work found: drop straight back to the fast interval so a burst
+                # of jobs drains at full speed.
+                delay = EMBEDDING_WORKER_IDLE_INTERVAL_SECONDS
                 for job in jobs:
                     try:
                         if job.job_type == "item" and job.content_id:
@@ -263,7 +290,8 @@ class FeedMLRuntime:
                 raise
             except Exception:
                 logger.exception("Embedding worker loop failed")
-                await asyncio.sleep(2)
+                await self._sleep(delay)
+                delay = min(delay * 2, EMBEDDING_WORKER_MAX_IDLE_INTERVAL_SECONDS)
 
     async def _process_item_embedding(self, content_id: str) -> None:
         items = await self.repository.get_item_features([content_id])
@@ -299,23 +327,38 @@ class FeedMLRuntime:
             except asyncio.TimeoutError:
                 continue
 
+    async def _sleep(self, seconds: float) -> None:
+        """Sleep, but wake immediately on shutdown."""
+
+        try:
+            await asyncio.wait_for(self._stop.wait(), timeout=seconds)
+        except asyncio.TimeoutError:
+            return
+
     async def _metrics_refresh_loop(self) -> None:
         logger.info("Started metrics refresh loop")
-        interval = max(self.settings.metrics_refresh_interval_seconds, 5)
+        interval = float(max(self.settings.metrics_refresh_interval_seconds, 5))
+        delay = interval
         while not self._stop.is_set():
             try:
                 pending_embedding_job_count = await self.repository.count_pending_embedding_jobs()
                 set_pending_counts(
                     pending_embedding_job_count=pending_embedding_job_count,
                 )
+                # A queue with anything in it is worth watching closely; an
+                # empty one is not worth waking Postgres for. The gauge can
+                # only go stale while it reads zero, and the very next
+                # non-empty pass snaps the cadence back.
+                if pending_embedding_job_count > 0:
+                    delay = interval
+                else:
+                    delay = min(delay * 2, METRICS_REFRESH_MAX_INTERVAL_SECONDS)
             except asyncio.CancelledError:
                 raise
             except Exception:
                 logger.exception("Metrics refresh loop failed")
-            try:
-                await asyncio.wait_for(self._stop.wait(), timeout=float(interval))
-            except asyncio.TimeoutError:
-                continue
+                delay = min(delay * 2, METRICS_REFRESH_MAX_INTERVAL_SECONDS)
+            await self._sleep(delay)
 
     async def _dependency_health_loop(self) -> None:
         interval = max(self.settings.feed_ml_dependency_check_interval_seconds, 5)
