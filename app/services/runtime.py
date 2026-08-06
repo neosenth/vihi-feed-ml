@@ -262,15 +262,24 @@ class FeedMLRuntime:
 
     async def _embedding_worker_loop(self) -> None:
         logger.info("Started embedding worker")
-        delay = EMBEDDING_WORKER_IDLE_INTERVAL_SECONDS
+        # Start at the ceiling and sleep before the first claim. Claiming at
+        # startup queried Postgres on every cold start -- including boots caused
+        # by bots -- and woke the database before any user had asked for
+        # anything. Once real work is flowing the enqueueing writes have already
+        # woken the database, so polling then costs nothing extra and the first
+        # non-empty claim drops straight back to the fast interval.
+        # See LAZY_DB_PLAN.md.
+        delay = EMBEDDING_WORKER_MAX_IDLE_INTERVAL_SECONDS
         while not self._stop.is_set():
+            await self._sleep(delay)
+            if self._stop.is_set():
+                return
             try:
                 jobs = await self.repository.claim_embedding_jobs(
                     self.settings.embedding_job_batch_size,
                     self._lease_owner,
                 )
                 if not jobs:
-                    await self._sleep(delay)
                     delay = min(delay * 2, EMBEDDING_WORKER_MAX_IDLE_INTERVAL_SECONDS)
                     continue
                 # Work found: drop straight back to the fast interval so a burst
@@ -290,7 +299,6 @@ class FeedMLRuntime:
                 raise
             except Exception:
                 logger.exception("Embedding worker loop failed")
-                await self._sleep(delay)
                 delay = min(delay * 2, EMBEDDING_WORKER_MAX_IDLE_INTERVAL_SECONDS)
 
     async def _process_item_embedding(self, content_id: str) -> None:
@@ -316,16 +324,25 @@ class FeedMLRuntime:
     ) -> None:
         logger.info("Started periodic job=%s interval=%ss", job_name, interval_seconds)
         while not self._stop.is_set():
+            # Sleep BEFORE the first pass, never after it. Running the job here
+            # on startup meant every cold start -- including the ones bots cause
+            # by hitting the marketing site -- issued heavy maintenance queries
+            # and woke the database before any user had asked for anything.
+            # On scale-to-zero the container rarely outlives one interval, so in
+            # practice these jobs now run only when real traffic keeps it alive.
+            # See LAZY_DB_PLAN.md.
+            try:
+                await asyncio.wait_for(self._stop.wait(), timeout=float(interval_seconds))
+            except asyncio.TimeoutError:
+                pass
+            if self._stop.is_set():
+                return
             try:
                 await job()
             except asyncio.CancelledError:
                 raise
             except Exception:
                 logger.exception("Periodic job failed name=%s", job_name)
-            try:
-                await asyncio.wait_for(self._stop.wait(), timeout=float(interval_seconds))
-            except asyncio.TimeoutError:
-                continue
 
     async def _sleep(self, seconds: float) -> None:
         """Sleep, but wake immediately on shutdown."""
@@ -338,8 +355,15 @@ class FeedMLRuntime:
     async def _metrics_refresh_loop(self) -> None:
         logger.info("Started metrics refresh loop")
         interval = float(max(self.settings.metrics_refresh_interval_seconds, 5))
-        delay = interval
+        # Start at the ceiling and sleep first: this is a gauge refresh, and
+        # counting at startup woke Postgres on every cold start. Nobody is
+        # scraping these metrics on an idle scale-to-zero container.
+        # See LAZY_DB_PLAN.md.
+        delay = METRICS_REFRESH_MAX_INTERVAL_SECONDS
         while not self._stop.is_set():
+            await self._sleep(delay)
+            if self._stop.is_set():
+                return
             try:
                 pending_embedding_job_count = await self.repository.count_pending_embedding_jobs()
                 set_pending_counts(
@@ -358,12 +382,22 @@ class FeedMLRuntime:
             except Exception:
                 logger.exception("Metrics refresh loop failed")
                 delay = min(delay * 2, METRICS_REFRESH_MAX_INTERVAL_SECONDS)
-            await self._sleep(delay)
 
     async def _dependency_health_loop(self) -> None:
         interval = max(self.settings.feed_ml_dependency_check_interval_seconds, 5)
         stale_after = max(self.settings.feed_ml_ready_stale_after_seconds, interval)
         while not self._stop.is_set():
+            # Sleep first: the DB health probe is a query, and running it at
+            # startup woke Postgres on every cold start. Nothing consumes
+            # feed-ml readiness (Cloud Run probes the gateway, and Caddy does
+            # not route :9090), so an unknown-until-first-interval state is
+            # safe. See LAZY_DB_PLAN.md.
+            try:
+                await asyncio.wait_for(self._stop.wait(), timeout=float(interval))
+            except asyncio.TimeoutError:
+                pass
+            if self._stop.is_set():
+                return
             now = datetime.now(tz=UTC)
             db_healthy = await self._refresh_db_health(now, stale_after)
             nats_healthy = self._refresh_nats_health(now, stale_after)
@@ -372,10 +406,6 @@ class FeedMLRuntime:
                 self._admin_state.set_dependency_health("database", db_healthy)
                 self._admin_state.set_dependency_health("nats", nats_healthy)
                 self._admin_state.set_dependency_health("consumer", consumer_healthy)
-            try:
-                await asyncio.wait_for(self._stop.wait(), timeout=float(interval))
-            except asyncio.TimeoutError:
-                continue
 
     async def _refresh_db_health(self, now: datetime, stale_after: int) -> bool:
         try:
