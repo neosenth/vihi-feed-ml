@@ -51,8 +51,12 @@ logger = logging.getLogger(__name__)
 # NOTE: the NATS consumer loops are deliberately untouched. They poll the
 # in-container broker, which costs nothing.
 EMBEDDING_WORKER_IDLE_INTERVAL_SECONDS = 2.0
-EMBEDDING_WORKER_MAX_IDLE_INTERVAL_SECONDS = 600.0
-METRICS_REFRESH_MAX_INTERVAL_SECONDS = 600.0
+# Ceilings MUST exceed the ~15-minute Cloud Run container lifetime. At 600s the
+# first idle poll landed while the instance was still alive and woke Postgres on
+# a container that a bot had started (measured 2026-08-07). Above the container's
+# life these are only reached when real traffic keeps the instance alive.
+EMBEDDING_WORKER_MAX_IDLE_INTERVAL_SECONDS = 3600.0
+METRICS_REFRESH_MAX_INTERVAL_SECONDS = 3600.0
 
 
 class FeedMLRuntime:
